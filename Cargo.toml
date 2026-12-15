@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+rie-core = { path = "crates/core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rie-agents = { path = "crates/agents" }
+rie-brain = { path = "crates/brain" }
+rie-voice = { path = "crates/voice" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
+rune-media = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00", features = ["audio-decode"] }
+
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }

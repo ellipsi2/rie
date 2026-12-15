@@ -1,0 +1,96 @@
+use rie_agents::Runner;
+use rie_brain::Brain;
+use rie_core::{Effect, Knob, Report, State};
+use rie_voice::Voice;
+
+use crate::Hands;
+
+pub struct Settings {
+    pub agents: rie_agents::Config,
+    pub brain: rie_brain::Config,
+    pub voice: rie_voice::Config,
+    pub devices: rie_voice::Parts,
+}
+
+impl Settings {
+    /// The tools, the account and the devices of this Mac.
+    pub fn of_this_mac() -> Self {
+        let agents = rie_agents::Config::find();
+        Self {
+            brain: rie_brain::Config {
+                folder: agents.data_dir.join("brain"),
+                ..rie_brain::Config::default()
+            },
+            agents,
+            voice: rie_voice::Config::default(),
+            devices: rie_voice::Parts::default(),
+        }
+    }
+}
+
+/// The real hands: ElevenLabs, Claude Code as the brain, and the coding agents.
+pub struct Outside {
+    voice: Voice,
+    brain: Brain,
+    runner: Runner,
+}
+
+impl Outside {
+    pub fn new(settings: Settings, report: Report) -> Self {
+        Self {
+            voice: Voice::with_parts(settings.voice, settings.devices, report.clone()),
+            brain: Brain::new(settings.brain, report.clone()),
+            runner: Runner::new(settings.agents, report),
+        }
+    }
+}
+
+impl Hands for Outside {
+    fn act(&mut self, effect: Effect, state: &State) {
+        let carry = state.tuning.get(Knob::Changes) == "take";
+        match effect {
+            Effect::StartListening => {
+                let microphone = state.choices.microphone.as_ref();
+                self.voice
+                    .start_listening(microphone.map(|m| m.id.clone()), &state.tuning);
+            }
+            Effect::FinishListening => self.voice.finish_listening(),
+            Effect::Hush => self.voice.hush(),
+            Effect::Speak { message, text } => {
+                let voice = state.choices.voice.as_ref().map(|v| v.id.clone());
+                self.voice.speak(message, voice, text, &state.tuning);
+            }
+            Effect::AskBrain(turn) => self.brain.ask(turn, state),
+            Effect::Reflect(job) => {
+                if let Some(job) = state.job(job) {
+                    self.brain.reflect(job, state);
+                }
+            }
+            Effect::StartJob {
+                job,
+                agent,
+                project,
+                title,
+                prompt,
+            } => {
+                self.runner.start(job, agent, project, title, prompt, carry);
+            }
+            Effect::TellJob { job, text } => {
+                if let Some(job) = state.job(job) {
+                    self.runner.tell(job, text, carry);
+                }
+            }
+            Effect::AnswerJob {
+                job,
+                approval,
+                allow,
+            } => self.runner.answer(job, approval, allow),
+            Effect::StopJob(job) => self.runner.stop(job),
+            Effect::ForgetJob(job) => self.runner.forget(job),
+            Effect::WatchMicrophones(on) => self.voice.watch_microphones(on),
+            Effect::ListVoices => self.voice.list_voices(),
+            Effect::PlaySample { voice, url } => self.voice.play_sample(voice, url),
+            Effect::Save => {}
+        }
+    }
+}

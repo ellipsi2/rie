@@ -1,0 +1,12 @@
+[bundle]
+package = "rie-app"
+bin = "rie-app"
+name = "rie-bot"
+id = "dev.riebot.app"
+icon = "icon/rie-bot.icns"
+category = "public.app-category.productivity"
+min_macos = "13.0"
+entitlements = "rie-bot.entitlements"
+
+[bundle.usage]
+NSMicrophoneUsageDescription = "말을 글로 옮겨요."

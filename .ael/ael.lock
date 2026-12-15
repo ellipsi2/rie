@@ -1,0 +1,57 @@
+{
+  "entities": {
+    "invariant.mic_only_while_held": {
+      "verifier_symbols": {
+        "crates::core::tests::flow::records_only_between_mic_down_and_mic_up": {
+          "file": "crates/core/tests/flow.rs",
+          "signature_hash": "e171ff1d41c108f9d8d0f56966a1e3e64a1eee67f8d59de200e998bd62b57b37",
+          "body_hash": "5a3462b430383d4fbc817ae81169a7100364816720b064bf0149afae8e502694"
+        },
+        "crates::voice::tests::hearing::mic_only_while_held": {
+          "file": "crates/voice/tests/hearing.rs",
+          "signature_hash": "50b496962df665927e90646e805d802dbf3cc9ba18c791bca3323dcd73699e69",
+          "body_hash": "fdbce21fd4902d6114888482d1994a99d3f057b3841dd08554095c2c7b35fdde"
+        },
+        "crates::voice::tests::hearing::the_microphone_closes_when_the_session_dies_under_a_held_button": {
+          "file": "crates/voice/tests/hearing.rs",
+          "signature_hash": "6e8e0d425878968d46557ef01f34eae49954ff89e4fcdbb7b9a6bf8af05d6724",
+          "body_hash": "183d1aa2605be199692dea56071ecb532656550a4a9b33421f06be8c2674c961"
+        }
+      }
+    },
+    "invariant.risky_work_needs_consent": {
+      "verifier_symbols": {
+        "crates::agents::tests::sessions::a_command_runs_only_after_a_yes_to_that_very_request": {
+          "file": "crates/agents/tests/sessions.rs",
+          "signature_hash": "19cd0bc90a314ad904d5273a4b920d041511c55b59b3ad2c2f53c01305139460",
+          "body_hash": "b0e9bb19b93f98e981bfb1c361713d10d5df443e1e07393d978106ba087bd62f"
+        },
+        "crates::agents::tests::sessions::a_yes_never_passes_to_a_request_that_took_over_the_number": {
+          "file": "crates/agents/tests/sessions.rs",
+          "signature_hash": "f1d57f4f881d6e643138a4e92f51f2bad6a5e68d90b27c937b86b54fa15a34cd",
+          "body_hash": "082c097f6545c30d39444c7d1554fadf2fc16e5a030fa09e6093842c681df69f"
+        },
+        "crates::agents::tests::sessions::closing_the_app_is_never_a_yes": {
+          "file": "crates/agents/tests/sessions.rs",
+          "signature_hash": "1fe7a87c1dd51c7614321124d41f90bf83ae047a381fa0e0c0591445b2390699",
+          "body_hash": "0feda34b204008f0d333c7ad9ae94383a414a9e0e007e262a181e590c335e722"
+        },
+        "crates::app::tests::outside::a_no_by_button_or_word_means_it_never_runs": {
+          "file": "crates/app/tests/outside.rs",
+          "signature_hash": "a666fe53189bf05087d098fc648aabd9f9f81ae6365a6b0e70bb2c6c0b385c29",
+          "body_hash": "2e64b38f156727741776041523ce1c5c9b0a60dddcb60b26a5b319ce3a875db8"
+        },
+        "crates::core::tests::flow::a_yes_answers_only_what_was_asked_before_the_user_began_to_speak": {
+          "file": "crates/core/tests/flow.rs",
+          "signature_hash": "e4e26b4e9392a3c0cc47b992be2421d3e51311a3493f050049a41c6723cc6737",
+          "body_hash": "a1790f99818c562e2053fd0137822595fd6d5f661148cbf1fb3318ab0bb38b02"
+        },
+        "crates::core::tests::flow::the_same_request_number_on_another_job_is_another_request": {
+          "file": "crates/core/tests/flow.rs",
+          "signature_hash": "f66bec3b1afa8bb3caf2282ef68a969d4309fbca8034427cf06acba5b4d00e0e",
+          "body_hash": "908a1b7be0237ca8af8ba4e46e02b02b8c3aed408e76a7584dee71cae6741f22"
+        }
+      }
+    }
+  }
+}

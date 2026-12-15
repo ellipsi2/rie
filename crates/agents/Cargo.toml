@@ -1,0 +1,23 @@
+[package]
+name = "rie-agents"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Stands in for all three tools in the tests; nothing else uses it.
+[[bin]]
+name = "fake-agent"
+path = "fake/main.rs"
+test = false
+
+[dependencies]
+agent-client-protocol-schema = { version = "1.25.0", default-features = false }
+rie-core.workspace = true
+rustix = { version = "1.1.6", features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
+similar = "3.3.0"
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
