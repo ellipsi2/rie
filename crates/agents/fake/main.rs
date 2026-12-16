@@ -6,6 +6,7 @@
 //! - `ask COMMAND` runs it only after a yes, `take-back COMMAND` withdraws the request
 //! - `leave COMMAND` asks and goes on, `again COMMAND` asks under the same number
 //! - `recall` says every prompt of this session, `pid` its process id
+//! - `unchecked` ends the turn the way Claude Code does when its safety check gave no verdict
 //! - `helper` starts a program of its own and says the id of that
 //! - `hang` works until interrupted, `stubborn` ignores that, `crash` exits
 //!
@@ -155,6 +156,7 @@ impl Fake {
                 Command::new("sh").args(["-c", rest]).status().unwrap();
                 self.voice.run(rest, true);
             }
+            "unchecked" => self.voice.leave_unchecked(),
             "leave" => self.voice.ask(rest),
             "ask" | "again" => {
                 if what == "again" {

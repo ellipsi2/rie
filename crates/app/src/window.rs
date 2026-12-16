@@ -393,12 +393,16 @@ fn open(hands: fn(Report) -> Box<dyn Hands>, report: Report) -> Ui {
         None => State::default(),
     };
     let hands = if fake {
-        Box::new(FakeHands::new(report, &state, 1.0))
+        Box::new(FakeHands::new(report.clone(), &state, 1.0))
     } else if headless {
         Box::new(Unplugged)
     } else {
-        hands(report)
+        hands(report.clone())
     };
+    if !headless {
+        // Waits in line until the window is there.
+        report(Input::Woke);
+    }
     let ui = Ui::new(state, hands, store);
     if headless {
         ui.with_clock(scenes::noon)

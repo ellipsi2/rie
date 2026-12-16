@@ -21,7 +21,7 @@ fn busy() -> State {
 }
 
 #[test]
-fn the_state_comes_back_with_its_running_work_stopped() {
+fn the_state_comes_back_with_its_running_work_cut_off() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("rie-bot/state.json");
     let (store, none) = Store::open(path.clone());
@@ -35,7 +35,7 @@ fn the_state_comes_back_with_its_running_work_stopped() {
     let back = back.unwrap();
     assert_eq!(back.talk, state.talk);
     assert_eq!(back.jobs[0].title, "로그인");
-    assert_eq!(back.jobs[0].phase, Phase::Stopped);
+    assert_eq!(back.jobs[0].phase, Phase::Checking);
     let files = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
     assert_eq!(files, 1, "no half-written file stays behind");
 }
@@ -109,9 +109,12 @@ fn what_was_picked_comes_back_and_a_file_from_before_there_were_settings_opens()
     file.as_object_mut().unwrap().remove("choices").unwrap();
     file.as_object_mut().unwrap().remove("tuning").unwrap();
     file.as_object_mut().unwrap().remove("lessons").unwrap();
+    let job = file["jobs"][0].as_object_mut().unwrap();
+    job.remove("care").unwrap();
     std::fs::write(&path, file.to_string()).unwrap();
     let old = Store::open(path).1.unwrap();
     assert_eq!(old.choices, Choices::default());
     assert!(old.lessons.is_empty());
+    assert_eq!(old.jobs.len(), 1);
     assert_eq!(old.talk, state.talk);
 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rie_core::{Agent, Deed, FileChange, Work};
+use rie_core::{Agent, Cure, Deed, FileChange, Halt, Work};
 use serde_json::{Value, json};
 
 use crate::show;
@@ -29,14 +29,15 @@ pub enum Out {
     Changed(FileChange),
     /// A step began, or more is known about the one with this id.
     Began(String, Work),
-    Over(String),
+    /// The step with this id is over, and whether it worked.
+    Over(String, bool),
     Ask(Box<Ask>),
     /// The tool took the request with this key back.
     AskGone(String),
     /// Everything asked of the agent is done, or went wrong for the given reason.
-    Ended(Result<(), String>),
+    Ended(Result<(), Halt>),
     /// The session cannot go on.
-    Broken(String),
+    Broken(Halt),
 }
 
 /// A request together with both answers to it. An adapter never sends `yes` itself;
@@ -147,23 +148,40 @@ pub fn work(deed: Deed, what: &str) -> Work {
 pub const QUESTION_SHOWN: &str = "Your question is now shown to the user, who has not answered it yet. \
      The answer comes as the next message. End your turn now and do not choose for the user.";
 
-pub fn signed_out(agent: Agent) -> String {
-    format!(
-        "{}에 로그인되어 있지 않아요. 터미널에서 로그인해 주세요.",
-        agent.name()
-    )
+pub fn signed_out(agent: Agent) -> Halt {
+    let name = agent.name();
+    let why = format!("{name}에 로그인되어 있지 않아요. 터미널에서 로그인해 주세요.");
+    Halt::new(Cure::Later, why)
 }
 
-pub fn used_up(agent: Agent) -> String {
-    format!("{}의 사용량을 다 썼어요.", agent.name())
+pub fn used_up(agent: Agent) -> Halt {
+    let why = format!("{}의 사용량을 다 썼어요.", agent.name());
+    Halt::new(Cure::Later, why)
 }
 
-pub fn went_wrong(agent: Agent) -> String {
-    format!("{}가 오류로 멈췄어요.", agent.name())
+pub fn no_answer_from_its_maker(agent: Agent) -> Halt {
+    let why = format!("{}의 서버가 제대로 대답하지 않았어요.", agent.name());
+    Halt::new(Cure::Later, why)
 }
 
-pub fn lost_session() -> String {
-    "이어 갈 대화를 찾지 못했어요.".into()
+pub fn went_wrong(agent: Agent) -> Halt {
+    format!("{}가 오류로 멈췄어요.", agent.name()).into()
+}
+
+/// The safety check of the tool gave no verdict on some commands, so they did not run. That is
+/// not a no, and the agent itself is fine.
+pub fn left_unchecked() -> Halt {
+    "자동 모드가 명령 몇 개의 안전을 확인하지 못해서 그 명령이 실행되지 않았어요.".into()
+}
+
+pub fn lost_session() -> Halt {
+    Halt::new(Cure::Afresh, "이어 갈 대화를 찾지 못했어요.")
+}
+
+/// The tool would work without its safety mode, which only the user's settings can change.
+pub fn unguarded(agent: Agent) -> Halt {
+    let why = format!("{}의 안전 모드를 켜지 못했어요.", agent.name());
+    Halt::new(Cure::User, why)
 }
 
 pub fn refused_unseen() -> String {

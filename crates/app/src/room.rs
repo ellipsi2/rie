@@ -1,4 +1,4 @@
-use rie_core::{Input, Job, Message, MessageId, Phase, Room};
+use rie_core::{Input, Job, Message, MessageId, Room};
 use rune::{El, GrowthSpec, ScrollSpec, Shape, TextStyle, Transition, Tx, col, el, row, text};
 
 use crate::theme::{Theme, seat};
@@ -127,7 +127,7 @@ fn header(job: Option<&Job>, t: &Theme) -> El {
     .child(end_button(job, t))
 }
 
-/// Stops a job that is working and clears away one that is not.
+/// Stops a job that goes on and clears away one that is not.
 fn end_button(job: &Job, t: &Theme) -> El {
     let id = job.id;
     let button = el()
@@ -137,7 +137,7 @@ fn end_button(job: &Job, t: &Theme) -> El {
         .radius(8.0)
         .center()
         .hover_fill(t.bubble);
-    if job.phase == Phase::Working {
+    if job.goes_on() {
         button
             .key("stop")
             .label(format!("{} 멈추기", job.title))

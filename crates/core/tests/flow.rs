@@ -24,6 +24,31 @@ fn start(s: &mut State, agent: Agent, title: &str) -> JobId {
     s.jobs.last().unwrap().id
 }
 
+/// The brain looked at the last turn of `job` and came to `finding`.
+fn look(s: &mut State, job: JobId, finding: Result<Finding, String>) -> Vec<Effect> {
+    let out = s.update(Input::Agent(job, AgentEvent::Finished), NOW);
+    examined(s, &out, finding)
+}
+
+fn examined(s: &mut State, out: &[Effect], finding: Result<Finding, String>) -> Vec<Effect> {
+    let asked = out.iter().find_map(|e| match e {
+        Effect::Examine { job, round } => Some((*job, *round)),
+        _ => None,
+    });
+    let (job, round) = asked.unwrap_or_else(|| panic!("nobody looked: {out:?}"));
+    let found = Input::Examined {
+        job,
+        round,
+        finding,
+    };
+    s.update(found, NOW)
+}
+
+/// `job` ends its turn and is complete.
+fn finish(s: &mut State, job: JobId) -> Vec<Effect> {
+    look(s, job, Ok(Finding::Done))
+}
+
 fn ask(s: &mut State, job: JobId, id: &str) -> ApprovalId {
     let id = ApprovalId(id.into());
     let approval = Approval {
@@ -189,7 +214,7 @@ fn finished_jobs_stay_until_cleared_and_working_ones_cannot_be_cleared() {
     let job = start(&mut s, Agent::Antigravity, "목록");
     step(&mut s, Input::Open(Room::Job(job)));
     assert_eq!(step(&mut s, Input::Clear(job)), []);
-    step(&mut s, Input::Agent(job, AgentEvent::Finished));
+    finish(&mut s, job);
     assert_eq!(s.jobs.len(), 1);
     step(&mut s, Input::Clear(job));
     assert!(s.jobs.is_empty());
@@ -208,12 +233,31 @@ fn a_job_for_an_unknown_id_changes_nothing_and_says_so() {
 }
 
 #[test]
-fn work_that_was_running_is_stopped_after_a_restart() {
+fn work_cut_off_by_closing_the_app_goes_on_after_a_restart_unless_that_is_turned_off() {
     let mut s = State::default();
-    let job = start(&mut s, Agent::ClaudeCode, "로그인");
-    ask(&mut s, job, "1");
-    let s = s.after_restart();
-    assert_eq!(s.job(job).unwrap().mark(), Mark::Finished);
+    let (cut, stopped) = (
+        start(&mut s, Agent::ClaudeCode, "로그인"),
+        start(&mut s, Agent::Codex, "결제"),
+    );
+    ask(&mut s, cut, "1");
+    step(&mut s, Input::Stop(stopped));
+
+    let mut off = s.clone();
+    step(&mut off, Input::Tune(Knob::Carry, "off"));
+    let mut off = off.after_restart();
+    assert_eq!(step(&mut off, Input::Woke), []);
+    assert_eq!(off.job(cut).unwrap().phase, Phase::Stopped);
+
+    let mut s = s.after_restart();
+    assert!(s.job(cut).unwrap().asks.is_empty());
+    let out = step(&mut s, Input::Woke);
+    let [(job, text)] = &told(&out)[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(*job, cut, "what the user stopped stays stopped");
+    assert!(text.contains("앱이 꺼지면서") && text.ends_with("로그인"));
+    assert_eq!(s.job(cut).unwrap().phase, Phase::Working);
+    assert!(spoken(&out).contains("이어서 하게 했어요"));
 }
 
 #[test]
@@ -255,10 +299,10 @@ fn a_reason_for_silence_is_written_once_and_not_read_aloud() {
 fn a_job_that_speaks_again_after_its_end_is_working_again() {
     let mut s = State::default();
     let job = start(&mut s, Agent::Codex, "결제");
-    step(&mut s, Input::Agent(job, AgentEvent::Finished));
+    finish(&mut s, job);
     let approval = ask(&mut s, job, "1");
     assert!(s.is_pending(job, &approval));
-    step(&mut s, Input::Agent(job, AgentEvent::Finished));
+    finish(&mut s, job);
     assert_eq!(s.job(job).unwrap().phase, Phase::Done);
 }
 
@@ -302,9 +346,7 @@ fn lesson(job: JobId, lesson: &str) -> Lesson {
 fn only_a_job_that_had_to_be_told_more_is_looked_at_and_once_for_each_time() {
     let mut s = State::default();
     let job = start(&mut s, Agent::Codex, "결제");
-    let finish = |s: &mut State| {
-        step(s, Input::Agent(job, AgentEvent::Finished)).contains(&Effect::Reflect(job))
-    };
+    let finish = |s: &mut State| finish(s, job).contains(&Effect::Reflect(job));
     assert!(!finish(&mut s), "it went well the first time");
     tell(&mut s, job, "좁은 창도");
     assert!(finish(&mut s));
@@ -358,22 +400,22 @@ fn what_an_agent_does_shows_while_it_goes_on_and_stays_in_the_record() {
         let job = s.job(id).unwrap();
         (job.doing.len(), job.preview().into_owned(), job.log.len())
     };
-    let nothing = tell(AgentEvent::Over("0".into()));
+    let nothing = tell(AgentEvent::Over("0".into(), true));
     assert_eq!(nothing, (0, Job::THINKING.into(), 1));
     let test = began("1", Deed::Run, "cargo test");
     assert_eq!(tell(test), (1, "명령 실행 중 cargo test".into(), 1));
     let read = began("2", Deed::Read, "/p/notes-app/src/a.rs");
     assert_eq!(tell(read), (2, "명령 실행 중 cargo test".into(), 1));
-    let over = tell(AgentEvent::Over("1".into()));
+    let over = tell(AgentEvent::Over("1".into(), true));
     assert_eq!(over, (1, "파일 읽는 중 src/a.rs".into(), 2));
-    let unknown = tell(AgentEvent::Over("1".into()));
+    let unknown = tell(AgentEvent::Over("1".into(), true));
     assert_eq!(unknown.2, 2, "a step is over once");
-    let over = tell(AgentEvent::Over("2".into()));
+    let over = tell(AgentEvent::Over("2".into(), true));
     assert_eq!(over, (0, "파일 읽기 src/a.rs".into(), 3));
     assert_eq!(tell(AgentEvent::Said("끝".into())), (0, "끝".into(), 4));
     // The change itself is told apart, so an edit leaves no second line.
     tell(began("3", Deed::Edit, "/p/notes-app/src/a.rs"));
-    assert_eq!(tell(AgentEvent::Over("3".into())).2, 4);
+    assert_eq!(tell(AgentEvent::Over("3".into(), true)).2, 4);
 }
 
 #[test]
@@ -393,4 +435,234 @@ fn nothing_goes_on_in_a_job_that_is_not_working() {
         let did = |m: &Message| matches!(&m.body, Body::Did(work) if work.what == "sleep 9");
         assert!(job.log.iter().any(did));
     }
+}
+
+fn told(effects: &[Effect]) -> Vec<(JobId, String)> {
+    let tells = effects.iter().filter_map(|e| match e {
+        Effect::TellJob { job, text } => Some((*job, text.clone())),
+        _ => None,
+    });
+    tells.collect()
+}
+
+fn spoken(effects: &[Effect]) -> String {
+    let spoken = effects.iter().filter_map(|e| match e {
+        Effect::Speak { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    spoken.collect::<Vec<_>>().join("\n")
+}
+
+fn fails(s: &mut State, job: JobId, cure: Cure, why: &str) -> Vec<Effect> {
+    let halt = Halt::new(cure, why);
+    step(s, Input::Agent(job, AgentEvent::Failed(halt)))
+}
+
+fn works(s: &mut State, job: JobId) {
+    step(s, Input::Agent(job, began("w", Deed::Run, "cargo test")));
+    step(s, Input::Agent(job, AgentEvent::Over("w".into(), true)));
+}
+
+fn go_on() -> Result<Finding, String> {
+    Ok(Finding::GoOn {
+        why: "4단계가 남았어요.".into(),
+        next: "4단계부터 이어서 하게 했어요.".into(),
+        text: "4단계를 해 주세요.".into(),
+    })
+}
+
+const HALT: &str = "자동 모드가 확인하지 못했어요.";
+
+#[test]
+fn a_job_that_breaks_off_is_looked_at_and_sent_on_until_it_is_complete() {
+    let mut s = State::default();
+    let job = start(&mut s, Agent::ClaudeCode, "계획");
+    let out = fails(&mut s, job, Cure::Look, HALT);
+    assert_eq!(spoken(&out), "", "news without a next step is no news");
+    let shown = s.job(job).unwrap();
+    assert_eq!(shown.phase, Phase::Checking);
+    assert_eq!(shown.care.halt.as_deref(), Some(HALT));
+    assert_eq!(shown.preview(), Job::CHECKING);
+
+    let out = examined(&mut s, &out, go_on());
+    assert_eq!(told(&out), [(job, "4단계를 해 주세요.".into())]);
+    assert_eq!(
+        spoken(&out),
+        "계획 일이 멈췄어요. 4단계가 남았어요. 4단계부터 이어서 하게 했어요."
+    );
+    assert_eq!(s.job(job).unwrap().phase, Phase::Working);
+
+    // Ending in order is not the same as being complete.
+    works(&mut s, job);
+    let out = look(&mut s, job, go_on());
+    assert_eq!(told(&out).len(), 1);
+    assert!(spoken(&out).starts_with("계획 일이 아직 다 끝나지 않았어요."));
+
+    works(&mut s, job);
+    let out = finish(&mut s, job);
+    assert_eq!(spoken(&out), "계획 일이 끝났어요.");
+    assert_eq!(s.job(job).unwrap().phase, Phase::Done);
+    assert!(
+        !out.contains(&Effect::Reflect(job)),
+        "what rie said on its own is no correction by the user"
+    );
+}
+
+#[test]
+fn what_only_the_user_can_settle_is_asked_and_goes_on_at_their_word() {
+    let mut s = State::default();
+    let job = start(&mut s, Agent::Codex, "계획");
+    let finding = Finding::Ask {
+        why: "색을 정해야 해요.".into(),
+        need: "파랑과 초록 가운데 무엇으로 할까요?".into(),
+    };
+    let out = look(&mut s, job, Ok(finding));
+    assert_eq!(told(&out), []);
+    assert!(spoken(&out).ends_with("무엇으로 할까요?"));
+    assert_eq!(s.job(job).unwrap().phase, Phase::Failed);
+    tell(&mut s, job, "파랑");
+    assert_eq!(s.job(job).unwrap().phase, Phase::Working);
+}
+
+#[test]
+fn the_word_of_the_user_goes_before_a_look_that_is_still_going_on() {
+    for stops in [true, false] {
+        let mut s = State::default();
+        let job = start(&mut s, Agent::Codex, "계획");
+        let late = fails(&mut s, job, Cure::Look, HALT);
+        let phase = if stops {
+            step(&mut s, Input::Clear(job));
+            assert_eq!(s.jobs.len(), 1, "it is not over yet");
+            let out = step(&mut s, Input::Stop(job));
+            assert!(out.contains(&Effect::StopJob(job)));
+            Phase::Stopped
+        } else {
+            tell(&mut s, job, "그만하고 글꼴부터");
+            Phase::Working
+        };
+        assert_eq!(examined(&mut s, &late, go_on()), []);
+        assert_eq!(s.job(job).unwrap().phase, phase);
+    }
+}
+
+#[test]
+fn what_has_to_come_back_from_outside_is_tried_again_and_said_once() {
+    let mut s = State::default();
+    let job = start(&mut s, Agent::ClaudeCode, "계획");
+    step(&mut s, Input::Tune(Knob::Carry, "10"));
+    let why = "Claude Code의 사용량을 다 썼어요.";
+    let mut lines = None;
+    for time in 0..30 {
+        let out = fails(&mut s, job, Cure::Later, why);
+        let round = out.iter().find_map(|e| match e {
+            Effect::Wait { round, seconds, .. } => Some((*round, *seconds)),
+            _ => None,
+        });
+        let (round, seconds) = round.unwrap();
+        assert_eq!(seconds, 600);
+        assert_eq!(spoken(&out).contains(why), time == 0);
+        assert_eq!(s.job(job).unwrap().preview(), Job::WAITING);
+        let out = step(&mut s, Input::Due { job, round });
+        assert!(told(&out)[0].1.ends_with("마지막으로 부탁한 말:\n계획"));
+        let now = s.job(job).unwrap().log.len();
+        assert_eq!(
+            *lines.get_or_insert(now),
+            now,
+            "the record does not fill up"
+        );
+        assert_eq!(step(&mut s, Input::Due { job, round }), [], "only once");
+    }
+    works(&mut s, job);
+    assert_eq!(
+        told(&look(&mut s, job, go_on())).len(),
+        1,
+        "waiting is no try"
+    );
+}
+
+#[test]
+fn without_a_look_it_goes_on_more_slowly_each_time() {
+    let mut s = State::default();
+    let job = start(&mut s, Agent::ClaudeCode, "계획");
+    for wait in [60, 300, 900, 900, 900] {
+        let out = fails(&mut s, job, Cure::Look, HALT);
+        let out = examined(&mut s, &out, Err("왜".into()));
+        let waits = out.iter().find_map(|e| match e {
+            Effect::Wait { round, seconds, .. } => Some((*round, *seconds)),
+            _ => None,
+        });
+        let (round, seconds) = waits.unwrap();
+        assert_eq!(seconds, wait);
+        assert_eq!(told(&step(&mut s, Input::Due { job, round })).len(), 1);
+    }
+    // Nothing broke it off here, so there is nothing to get past; but nobody saw whether it
+    // is complete either.
+    let out = look(&mut s, job, Err("한도를 다 썼어요.".into()));
+    assert!(spoken(&out).contains("살펴보지 못했어요"));
+    assert_eq!(s.job(job).unwrap().phase, Phase::Done);
+}
+
+#[test]
+fn going_on_in_vain_or_past_the_set_number_ends_in_a_question() {
+    let mut s = State::default();
+    let job = start(&mut s, Agent::Codex, "계획");
+    let mut goes = 0;
+    loop {
+        let out = fails(&mut s, job, Cure::Look, HALT);
+        let out = examined(&mut s, &out, go_on());
+        if told(&out).is_empty() {
+            assert!(spoken(&out).contains("3번 이어서 하게 했는데도"));
+            break;
+        }
+        goes += 1;
+    }
+    assert_eq!(goes, 3);
+
+    tell(&mut s, job, "다른 방법으로");
+    step(&mut s, Input::Tune(Knob::Carry, "10"));
+    goes = 0;
+    loop {
+        works(&mut s, job);
+        let out = look(&mut s, job, go_on());
+        if told(&out).is_empty() {
+            assert!(spoken(&out).contains("4단계가 남았어요.") && spoken(&out).contains("10번"));
+            break;
+        }
+        goes += 1;
+    }
+    assert_eq!(goes, 10);
+    assert_eq!(s.job(job).unwrap().phase, Phase::Failed);
+}
+
+#[test]
+fn a_lost_session_is_begun_anew_and_what_the_user_must_change_is_said() {
+    let mut s = State::default();
+    let job = start(&mut s, Agent::Codex, "계획");
+    let started = AgentEvent::Started {
+        session: Some("old".into()),
+        workdir: "/w".into(),
+    };
+    step(&mut s, Input::Agent(job, started));
+    let out = fails(&mut s, job, Cure::Afresh, "대화를 찾지 못했어요.");
+    assert_eq!(told(&out).len(), 1);
+    assert_eq!(s.job(job).unwrap().session, None);
+
+    let out = fails(&mut s, job, Cure::User, "폴더가 없어졌어요.");
+    assert_eq!(told(&out), []);
+    assert!(spoken(&out).contains("폴더가 없어졌어요."));
+    assert_eq!(s.job(job).unwrap().phase, Phase::Failed);
+}
+
+#[test]
+fn with_carrying_on_turned_off_rie_still_says_why_and_what_next() {
+    let mut s = State::default();
+    let job = start(&mut s, Agent::Codex, "계획");
+    step(&mut s, Input::Tune(Knob::Carry, "off"));
+    let out = fails(&mut s, job, Cure::Look, HALT);
+    assert!(!out.iter().any(|e| matches!(e, Effect::Examine { .. })));
+    let said = spoken(&out);
+    assert!(said.contains(HALT) && said.contains("말해 주면"), "{said}");
+    tell(&mut s, job, "이어서");
+    let out = step(&mut s, Input::Agent(job, AgentEvent::Finished));
+    assert_eq!(spoken(&out), "계획 일이 끝났어요.");
 }

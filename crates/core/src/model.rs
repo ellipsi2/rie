@@ -137,6 +137,9 @@ pub struct Message {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     Working,
+    /// The agent's turn ended before anyone knows the job is complete: rie is looking at how it
+    /// ended, or waiting to send the job on.
+    Checking,
     Done,
     Stopped,
     Failed,
@@ -154,12 +157,122 @@ pub struct Job {
     /// The agent's own session id, needed to continue it later.
     pub session: Option<String>,
     pub phase: Phase,
+    /// How rie drives the job on by itself.
+    #[serde(default)]
+    pub care: Care,
     /// Oldest first. Empty unless `phase` is `Working`.
     pub asks: Vec<Approval>,
     pub log: Vec<Message>,
     /// What the agent is in the middle of, oldest first. Empty unless `phase` is `Working`.
     #[serde(skip)]
     pub doing: Vec<Step>,
+}
+
+/// What rie did to bring one job to its end without being asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Care {
+    /// Counts the ends of turns, so that what belongs to an older one is known as late.
+    pub(crate) round: u64,
+    /// Why the last turn broke off; `None` when the agent ended it in order.
+    pub halt: Option<String>,
+    /// Whether the job stands still until a set time.
+    pub waits: bool,
+    /// How often rie sent it on since the user last had something said to it.
+    pub tries: usize,
+    /// Whether rie, not the user, set off this turn.
+    pub(crate) spurred: bool,
+    /// How many turns in a row rie brought about in which nothing worked.
+    pub(crate) idle: usize,
+    /// Whether a step worked in this turn.
+    pub(crate) moved: bool,
+    /// The reason for waiting the user was already told.
+    pub(crate) told: Option<String>,
+    /// What rie said to the job on its own. Everything else it said was for the user.
+    nudges: Vec<MessageId>,
+}
+
+impl Care {
+    /// Turns without a step that worked, after which going on is no longer left to rie.
+    const IDLE: usize = 3;
+
+    pub fn stuck(&self) -> bool {
+        self.idle >= Self::IDLE
+    }
+
+    pub(crate) fn nudged(&mut self, message: MessageId) {
+        self.nudges.push(message);
+    }
+
+    pub fn is_nudge(&self, message: MessageId) -> bool {
+        self.nudges.contains(&message)
+    }
+
+    /// The user spoke to the job, so rie's own count begins again.
+    pub(crate) fn afresh(&mut self) {
+        *self = Self {
+            round: self.round,
+            nudges: std::mem::take(&mut self.nudges),
+            ..Self::default()
+        };
+    }
+}
+
+/// Why a turn broke off and what helps against it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Halt {
+    /// One plain sentence for the user.
+    pub why: String,
+    pub cure: Cure,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cure {
+    /// Find out from the job's record what was in the way, and go on.
+    Look,
+    /// The record shows nothing: something outside has to come back first, such as the
+    /// usage or the sign-in.
+    Later,
+    /// The session is lost, but a new one can be told everything again.
+    Afresh,
+    /// It would break off the same way every time until the user changes something.
+    User,
+}
+
+impl Halt {
+    pub fn new(cure: Cure, why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            cure,
+        }
+    }
+}
+
+impl<T: Into<String>> From<T> for Halt {
+    fn from(why: T) -> Self {
+        Self::new(Cure::Look, why)
+    }
+}
+
+/// What the brain found when it looked at a job whose turn ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finding {
+    /// All that was asked for is done.
+    Done,
+    GoOn {
+        /// What is missing or was in the way.
+        why: String,
+        /// What happens now, worded as done.
+        next: String,
+        /// What the agent is told.
+        text: String,
+    },
+    /// Only the user can settle it.
+    Ask {
+        why: String,
+        /// What the user has to decide or do.
+        need: String,
+    },
 }
 
 fn name_of(project: &Path) -> String {
@@ -201,8 +314,8 @@ pub enum Mark {
 impl Job {
     pub fn mark(&self) -> Mark {
         match self.phase {
-            Phase::Working if self.asks.is_empty() => Mark::Working,
-            Phase::Working => Mark::Waiting,
+            Phase::Working if !self.asks.is_empty() => Mark::Waiting,
+            Phase::Working | Phase::Checking => Mark::Working,
             Phase::Done | Phase::Stopped | Phase::Failed => Mark::Finished,
         }
     }
@@ -211,13 +324,36 @@ impl Job {
         name_of(&self.project)
     }
 
-    /// What the job was told after its first request, oldest first.
+    /// Whether it is still on its way to its end. It can be stopped then, and not cleared.
+    pub fn goes_on(&self) -> bool {
+        matches!(self.phase, Phase::Working | Phase::Checking)
+    }
+
+    /// What the job was told for the user, oldest first. The first one is the request.
+    pub fn told(&self) -> impl DoubleEndedIterator<Item = &Message> {
+        self.log
+            .iter()
+            .filter(|m| m.from == Speaker::Rie && !self.care.is_nudge(m.id))
+    }
+
+    /// What the job was told for the user after its first request, oldest first.
     pub fn follow_ups(&self) -> impl Iterator<Item = &Message> {
-        self.log.iter().filter(|m| m.from == Speaker::Rie).skip(1)
+        self.told().skip(1)
     }
 
     /// The words for a working agent between two steps.
     pub const THINKING: &str = "생각하는 중";
+    pub const CHECKING: &str = "다 됐는지 살펴보는 중";
+    pub const WAITING: &str = "다시 해 보려고 기다리는 중";
+
+    /// The words for a job in which no step goes on.
+    pub fn between_steps(&self) -> &'static str {
+        match self.phase {
+            Phase::Checking if self.care.waits => Self::WAITING,
+            Phase::Checking => Self::CHECKING,
+            _ => Self::THINKING,
+        }
+    }
 
     /// What `work` is about, with a file inside the job's folder named from there.
     pub fn about<'a>(&self, work: &'a Work) -> &'a str {
@@ -233,6 +369,9 @@ impl Job {
     /// The line under the title: what a working agent is doing or did last, and otherwise
     /// the last thing it said or asked.
     pub fn preview(&self) -> Cow<'_, str> {
+        if self.phase == Phase::Checking {
+            return self.between_steps().into();
+        }
         if self.mark() == Mark::Working {
             let line = |words, work| format!("{words} {}", self.about(work)).into();
             if let Some(step) = self.doing.first() {
@@ -359,14 +498,14 @@ pub enum AgentEvent {
     Changed(FileChange),
     /// A step began, or more is known about the one with this id.
     Began(String, Work),
-    /// The step with this id is over, however it went.
-    Over(String),
+    /// The step with this id is over, and whether it worked.
+    Over(String, bool),
     Asked(Approval),
     /// The agent withdrew a request before it was answered.
     AskGone(ApprovalId),
-    /// The turn ended and the agent has nothing left to do.
+    /// The agent ended its turn. Whether the job is complete is another question.
     Finished,
-    Failed(String),
+    Failed(Halt),
 }
 
 /// What the brain decided about one turn.
@@ -472,15 +611,24 @@ impl State {
         !self.turns.is_empty()
     }
 
-    /// Sessions do not outlive the app, so work that was running when it closed is stopped.
+    /// Sessions do not outlive the app, so work that was running when it closed is cut off.
+    /// [`crate::Input::Woke`] sends it on, unless the user turned that off.
     pub fn after_restart(mut self) -> Self {
-        for job in &mut self.jobs {
-            if job.phase == Phase::Working {
-                job.phase = Phase::Stopped;
-                job.asks.clear();
-            }
+        let carries = self.carries();
+        for job in self.jobs.iter_mut().filter(|job| job.goes_on()) {
+            job.asks.clear();
+            job.phase = if carries {
+                Phase::Checking
+            } else {
+                Phase::Stopped
+            };
         }
         self
+    }
+
+    /// Whether rie brings jobs to their end by itself.
+    pub fn carries(&self) -> bool {
+        self.tuning.get(crate::Knob::Carry) != "off"
     }
 }
 

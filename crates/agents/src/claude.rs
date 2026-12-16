@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use rie_core::{Agent, Deed, FileChange, Work};
+use rie_core::{Agent, Deed, FileChange, Halt, Work};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ pub struct Claude {
     running: bool,
     /// The kind of error the last answer reported.
     error: Option<String>,
-    failure: Option<String>,
+    failure: Option<Halt>,
     edits: HashMap<String, (String, Value)>,
 }
 
@@ -140,8 +140,9 @@ impl Claude {
                 continue;
             };
             let edit = self.edits.remove(id);
-            let over = Out::Over(id.into());
-            let Some((tool, input)) = edit.filter(|_| block["is_error"] != true) else {
+            let worked = block["is_error"] != true;
+            let over = Out::Over(id.into(), worked);
+            let Some((tool, input)) = edit.filter(|_| worked) else {
                 out.push(over);
                 continue;
             };
@@ -195,7 +196,15 @@ impl Claude {
                 if !said.is_empty() {
                     out.push(Out::Said(said.into()));
                 }
-                went_wrong(ME)
+                if said.contains("[auto_mode_unchecked]") {
+                    left_unchecked()
+                } else if error.as_deref() == Some("server_error")
+                    || status.is_some_and(|status| status >= 500)
+                {
+                    no_answer_from_its_maker(ME)
+                } else {
+                    went_wrong(ME)
+                }
             };
             if !self.ready {
                 out.push(Out::Broken(why));
@@ -579,7 +588,7 @@ mod tests {
         read(&mut claude, edit("1"));
         assert_eq!(
             read(&mut claude, result("1", true)),
-            [Out::Over("1".into())]
+            [Out::Over("1".into(), false)]
         );
         read(&mut claude, edit("2"));
         let change = FileChange {
@@ -588,7 +597,7 @@ mod tests {
         };
         assert_eq!(
             read(&mut claude, result("2", false)),
-            [Out::Changed(change), Out::Over("2".into())]
+            [Out::Changed(change), Out::Over("2".into(), true)]
         );
     }
 
@@ -641,6 +650,6 @@ mod tests {
         assert_eq!(call("2", "AskUserQuestion", json!({})), []);
         let result = json!({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "1", "is_error": true}]}});
-        assert_eq!(read(&mut claude, result), [Out::Over("1".into())]);
+        assert_eq!(read(&mut claude, result), [Out::Over("1".into(), false)]);
     }
 }

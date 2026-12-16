@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rie_core::{Agent, ApprovalId, Body, Job, JobId, Report, Speaker};
+use rie_core::{Agent, ApprovalId, Body, Job, JobId, Report};
 
 use crate::Config;
 use crate::worker::{Command, Event, Worker};
@@ -149,12 +149,10 @@ impl Runner {
     }
 }
 
-/// Everything rie said to the job, ending with `text`.
+/// Everything the job was told for the user, ending with `text`.
 fn told_so_far(job: &Job, text: &str) -> String {
     let mut told: Vec<&str> = job
-        .log
-        .iter()
-        .filter(|message| message.from == Speaker::Rie)
+        .told()
         .filter_map(|message| match &message.body {
             Body::Text(text) => Some(text.as_str()),
             _ => None,

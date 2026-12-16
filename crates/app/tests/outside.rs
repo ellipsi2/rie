@@ -14,6 +14,10 @@ use rie_voice::{Ask, KeyStore, Microphone, Open, Parts, Playback, Sink, Speaker,
 
 const CLAUDE: &str = r##"#!/bin/sh
 case "$*" in
+*'"verdict"'*)
+  cat > /dev/null
+  echo '{"type":"result","structured_output":{"verdict":"done","why":"","next":"","text":""}}'
+  exit ;;
 *'"evidence"'*)
   cat > /dev/null
   echo '{"type":"result","structured_output":{"lesson":{"cue":"고칠 때","lesson":"시험도 돌려 달라고 해요","evidence":"시험도 돌려"}}}'
@@ -98,6 +102,11 @@ fn git(at: &Path, args: &[&str]) {
 
 impl World {
     fn new() -> Self {
+        Self::with(CLAUDE)
+    }
+
+    /// `script` plays `claude`.
+    fn with(script: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
         let project = root.join("notes-app");
@@ -112,7 +121,7 @@ impl World {
         let program = root.join("claude");
         fs::write(
             &program,
-            CLAUDE.replace("PROJECT", project.to_str().unwrap()),
+            script.replace("PROJECT", project.to_str().unwrap()),
         )
         .unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
@@ -159,6 +168,7 @@ impl World {
             asks: Vec::new(),
             log: Vec::new(),
             doing: Vec::new(),
+            care: Care::default(),
         });
         Self {
             state,
@@ -207,7 +217,7 @@ impl World {
 }
 
 fn over(state: &State) -> bool {
-    state.jobs.last().is_some_and(|j| j.phase != Phase::Working) && !state.thinking()
+    state.jobs.last().is_some_and(|j| !j.goes_on()) && !state.thinking()
 }
 
 #[test]
@@ -312,4 +322,69 @@ fn what_one_job_had_to_be_told_is_asked_for_from_the_start_in_the_next() {
     w.until("started", |s| s.jobs.len() > before);
     let asked = Body::Text("고쳐 줘. 시험도 돌려 달라고 해요".into());
     assert_eq!(w.job().log[0].body, asked);
+}
+
+/// Stops the way Claude Code did in the job "스크립팅 계획 진행" on 2026-12-16 at 17:31: its
+/// last report says what is left, and the result holds that report together with an error. The
+/// look answers from what it is told, so it only sends on a job whose record shows the cause.
+const UNCHECKED: &str = r##"#!/bin/sh
+case "$*" in
+*'"verdict"'*)
+  asked=$(cat)
+  case "$asked" in
+  *"4단계도 마쳤습니다"*) found='"verdict":"done","why":"","next":"","text":""' ;;
+  *"auto_mode_unchecked"*"stopped_by\":\"자동 모드"*) found='"verdict":"go_on","why":"자동 모드가 명령 네 개를 확인하지 못했고 4단계가 남았어요.","next":"막힌 명령부터 다시 하게 했어요.","text":"실행되지 않은 명령을 하나씩 다시 하고 4단계를 마쳐 주세요."' ;;
+  *) found='"verdict":"ask","why":"까닭이 기록에 없어요.","next":"?","text":""' ;;
+  esac
+  printf '{"type":"result","structured_output":{%s}}\n' "$found"
+  exit ;;
+*--json-schema*)
+  cat > /dev/null
+  echo '{"type":"result","structured_output":{"say":"맡겼어요.","actions":[{"do":"start","agent":"claude_code","project":"PROJECT","title":"계획 진행","prompt":"계획을 끝까지 진행해 줘."}]}}'
+  exit ;;
+esac
+says() {
+  printf '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+  *'"type":"control_request"'*)
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
+  *'"type":"user"'*"하나씩 다시"*)
+    touch done
+    says "4단계도 마쳤습니다."
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"4단계도 마쳤습니다."}' ;;
+  *'"type":"user"'*)
+    echo '{"type":"system","subtype":"init","session_id":"s1"}'
+    says "3단계까지 마쳤고, 4단계는 일부만 됐습니다."
+    echo '{"type":"result","subtype":"success","is_error":true,"result":"3단계까지 마쳤고, 4단계는 일부만 됐습니다.","errors":["Auto mode could not check some actions Claude tried, so they did not run: Bash (4 calls). To run them, try again or use another permission mode. [auto_mode_unchecked]"]}' ;;
+  esac
+done
+"##;
+
+#[test]
+fn a_job_stopped_by_unchecked_commands_is_brought_to_its_end_without_a_word_from_the_user() {
+    let mut w = World::with(UNCHECKED);
+    w.say("계획 맡겨 줘");
+    w.until("over", |s| s.jobs.len() > 1 && over(s));
+    assert_eq!(w.job().phase, Phase::Done);
+    assert!(w.job().workdir.as_ref().unwrap().join("done").exists());
+    let texts = |from| {
+        let of = w.state.talk.iter().filter(move |m| m.from == from);
+        of.filter_map(|m| match &m.body {
+            Body::Text(text) if !text.contains("ElevenLabs") => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(rie_core::Speaker::User), ["계획 맡겨 줘"]);
+    assert_eq!(
+        texts(rie_core::Speaker::Rie),
+        [
+            "맡겼어요.",
+            "계획 진행 일이 멈췄어요. 자동 모드가 명령 네 개를 확인하지 못했고 4단계가 남았어요. 막힌 명령부터 다시 하게 했어요.",
+            "계획 진행 일이 끝났어요.",
+        ]
+    );
 }

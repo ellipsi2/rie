@@ -6,6 +6,7 @@
 //! keeps old job states out of the model's sight and the user's own session list clean.
 
 mod folders;
+mod follow;
 mod prompt;
 mod reflect;
 mod reply;
@@ -64,6 +65,25 @@ impl Brain {
         });
     }
 
+    /// Looks at a job whose turn ended. Leads to exactly one `Examined`.
+    pub fn examine(&self, job: &Job, round: u64, state: &State) {
+        let look = follow::Look::new(job, state);
+        let (config, report) = (self.config.clone(), self.report.clone());
+        let (id, tuning) = (job.id, state.tuning.clone());
+        std::thread::spawn(move || {
+            let thinking = async {
+                let answer = run::claude(&config, &tuning, &look.task()).await?;
+                follow::check(answer).ok_or(Trouble::Failed)
+            };
+            let finding = within(patience(&config, &tuning), thinking);
+            report(Input::Examined {
+                job: id,
+                round,
+                finding: finding.map_err(|trouble| trouble.why().into()),
+            });
+        });
+    }
+
     /// Looks for a lesson in a job that had to be told more. Leads to exactly one `Reflected`.
     pub fn reflect(&self, job: &Job, state: &State) {
         let record = reflect::Record::new(job, state);
@@ -94,6 +114,15 @@ enum Trouble {
 }
 
 impl Trouble {
+    /// The reason alone, where nobody is there to say something again.
+    fn why(self) -> &'static str {
+        match self {
+            Trouble::TooSlow => "생각이 너무 오래 걸려서 멈췄어요.",
+            Trouble::Failed => "답을 떠올리지 못했어요.",
+            other => other.sentence(),
+        }
+    }
+
     fn sentence(self) -> &'static str {
         match self {
             Trouble::NotInstalled => "Claude Code를 찾지 못했어요.",

@@ -6,8 +6,8 @@ use std::thread;
 use std::time::Duration;
 
 use rie_core::{
-    Action, Agent, AgentEvent, Deed, Effect, Input, JobId, MessageId, Reply, Report, Speaking,
-    State, Turn,
+    Action, Agent, AgentEvent, Deed, Effect, Finding, Input, JobId, MessageId, Reply, Report,
+    Speaking, State, Turn,
 };
 
 use crate::hands::Hands;
@@ -162,7 +162,7 @@ impl FakeHands {
                     AgentEvent::Said("표와 검색 칸을 만들고 있어요.".into()),
                 ),
                 (300, scenes::began("1", Deed::Read, "src/orders.ts")),
-                (900, AgentEvent::Over("1".into())),
+                (900, AgentEvent::Over("1".into(), true)),
                 (700, scenes::began("2", Deed::Run, "bun test")),
             ],
         );
@@ -244,6 +244,19 @@ impl Hands for FakeHands {
             Effect::WatchMicrophones(false) => {}
             Effect::ListVoices => self.later(600, Input::Voices(scenes::voices())),
             Effect::PlaySample { voice, .. } => self.later(2500, Input::SampleEnded(voice)),
+            Effect::Examine { job, round } => self.later(
+                600,
+                Input::Examined {
+                    job,
+                    round,
+                    finding: Ok(Finding::Done),
+                },
+            ),
+            Effect::Wait {
+                job,
+                round,
+                seconds,
+            } => self.later(seconds * 1000, Input::Due { job, round }),
             Effect::Reflect(_) | Effect::Save => {}
         }
     }

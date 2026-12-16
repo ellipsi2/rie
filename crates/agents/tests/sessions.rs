@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use rie_agents::{Config, Runner};
 use rie_core::{
-    Agent, AgentEvent, Approval, ApprovalId, Body, Deed, Input, Job, JobId, Message, MessageId,
-    Phase, Report, Speaker,
+    Agent, AgentEvent, Approval, ApprovalId, Body, Care, Cure, Deed, Halt, Input, Job, JobId,
+    Message, MessageId, Phase, Report, Speaker,
 };
 use tempfile::TempDir;
 
@@ -93,7 +93,7 @@ impl Office {
             }
             let over = matches!(event, AgentEvent::Finished | AgentEvent::Failed(_));
             // Steps have a test of their own.
-            if !matches!(event, AgentEvent::Began(..) | AgentEvent::Over(_)) {
+            if !matches!(event, AgentEvent::Began(..) | AgentEvent::Over(..)) {
                 seen.push(event);
             }
             if over {
@@ -220,6 +220,7 @@ fn job(id: u64, agent: Agent, project: &Path, title: &str, prompt: &str) -> Job 
             body: Body::Text(prompt.into()),
         }],
         doing: Vec::new(),
+        care: Care::default(),
     }
 }
 
@@ -270,7 +271,7 @@ fn a_command_is_told_while_it_runs_and_when_it_is_over() {
         };
         office.quiet();
         fs::write(job.workdir.unwrap().join("go"), "").unwrap();
-        assert_eq!(office.next().1, AgentEvent::Over(step));
+        assert_eq!(office.next().1, AgentEvent::Over(step, true));
         assert_eq!(office.next().1, AgentEvent::Finished);
     }
 }
@@ -289,7 +290,7 @@ fn two_jobs_in_one_repository_do_not_see_each_other() {
         match event {
             AgentEvent::Started { workdir, .. } => jobs[id.0 as usize - 1].workdir = Some(workdir),
             AgentEvent::Finished => working -= 1,
-            AgentEvent::Changed(_) | AgentEvent::Began(..) | AgentEvent::Over(_) => {}
+            AgentEvent::Changed(_) | AgentEvent::Began(..) | AgentEvent::Over(..) => {}
             other => panic!("{other:?}"),
         }
     }
@@ -427,7 +428,7 @@ fn a_crash_fails_the_job_and_it_can_go_on_from_there() {
         let project = office.repository();
         let mut job = office.start(1, agent, &project, "say 시작\nwrite b.txt b\ncrash");
         let seen = office.finish(&mut job);
-        let failed = AgentEvent::Failed(format!("{}가 갑자기 꺼졌어요.", agent.name()));
+        let failed = AgentEvent::Failed(format!("{}가 갑자기 꺼졌어요.", agent.name()).into());
         assert_eq!(*seen.last().unwrap(), failed);
 
         office.runner().tell(&job, "recall".into(), true);
@@ -484,10 +485,18 @@ fn a_session_that_is_gone_is_said_plainly() {
         job.session = Some("never-was".into());
         office.runner().tell(&job, "say x".into(), true);
         let seen = office.finish(&mut job);
-        let [AgentEvent::Failed(why)] = &seen[..] else {
+        let [AgentEvent::Failed(halt)] = &seen[..] else {
             panic!("{seen:?}")
         };
-        assert!(why.contains("이어"), "{why}");
+        assert!(halt.why.contains("이어"), "{halt:?}");
+        assert_eq!(halt.cure, Cure::Afresh);
+
+        // The next word starts a new session with all the job was told.
+        job.session = None;
+        job.log[0].body = Body::Text("say 처음".into());
+        office.runner().tell(&job, "say 다시".into(), true);
+        let seen = office.finish(&mut job);
+        assert_eq!(seen, [said("처음"), said("다시"), AgentEvent::Finished]);
     }
 }
 
@@ -499,14 +508,50 @@ fn being_signed_out_is_said_plainly() {
         let project = office.repository();
         let mut job = office.start(1, agent, &project, "pid");
         let seen = office.finish(&mut job);
-        let Some(AgentEvent::Failed(why)) = seen.last() else {
+        let Some(AgentEvent::Failed(Halt { why, cure })) = seen.last() else {
             panic!("{seen:?}")
         };
         assert!(
             why.contains(agent.name()) && why.contains("로그인"),
             "{why}"
         );
+        assert_eq!(*cure, Cure::Later);
+
+        // Signed in again, it goes on when it is told to, without starting the app again.
+        fs::remove_file(office.path("signed-out")).unwrap();
+        office.runner().tell(&job, "say 이어서".into(), true);
+        assert!(
+            office
+                .finish(&mut job)
+                .ends_with(&[said("이어서"), AgentEvent::Finished])
+        );
     }
+}
+
+/// How the job "스크립팅 계획 진행" stopped on 2026-12-16 at 12:56 and 17:31.
+#[test]
+fn commands_left_unchecked_by_auto_mode_stop_the_turn_and_not_the_session() {
+    let office = Office::new();
+    let project = office.repository();
+    let prompt = "pid\nsay 3단계까지 마쳤고 4단계는 일부만 됐습니다.\nunchecked";
+    let mut job = office.start(1, Agent::ClaudeCode, &project, prompt);
+    let seen = office.finish(&mut job);
+    let [pid, _, AgentEvent::Said(notice), AgentEvent::Failed(halt)] = &seen[..] else {
+        panic!("{seen:?}")
+    };
+    assert!(notice.contains("[auto_mode_unchecked]"));
+    assert!(halt.why.contains("자동 모드") && halt.cure == Cure::Look);
+
+    office
+        .runner()
+        .tell(&job, "pid\nsay 4단계도 마쳤습니다.".into(), true);
+    let seen = office.finish(&mut job);
+    let after = [
+        pid.clone(),
+        said("4단계도 마쳤습니다."),
+        AgentEvent::Finished,
+    ];
+    assert_eq!(seen, after, "the same program goes on");
 }
 
 #[test]
@@ -516,7 +561,7 @@ fn a_tool_that_is_not_installed_is_said_plainly() {
     fs::remove_file(office.path("codex")).unwrap();
     let mut job = office.start(1, Agent::Codex, &project, "say x");
     let seen = office.finish(&mut job);
-    assert!(matches!(&seen[..], [AgentEvent::Failed(why)] if why.contains("찾지 못했어요")));
+    assert!(matches!(&seen[..], [AgentEvent::Failed(halt)] if halt.why.contains("찾지 못했어요")));
 }
 
 #[test]
@@ -528,7 +573,7 @@ fn forgetting_removes_a_clean_worktree_and_keeps_its_branch() {
     let pid = office.until_said(&mut job);
     assert!(matches!(office.next().1, AgentEvent::Began(..)));
     assert!(matches!(office.next().1, AgentEvent::Changed(_)));
-    assert!(matches!(office.next().1, AgentEvent::Over(_)));
+    assert!(matches!(office.next().1, AgentEvent::Over(..)));
     let approval = office.until_asked(&mut job);
     office.answer(&job, &approval.id, true);
     office.finish(&mut job);

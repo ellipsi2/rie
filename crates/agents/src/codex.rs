@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
-use rie_core::{Agent, Deed, FileChange, Work};
+use rie_core::{Agent, Deed, FileChange, Halt, Work};
 use serde_json::{Value, json};
 
 use crate::protocol::*;
@@ -40,7 +40,7 @@ pub struct Codex {
     /// Messages added to the running turn and not confirmed.
     steering: usize,
     /// How the last turn ended, while something said may still start another.
-    ended: Option<Result<(), String>>,
+    ended: Option<Result<(), Halt>>,
     /// Commands and file changes by item id; requests refer to them.
     items: HashMap<String, Value>,
 }
@@ -131,7 +131,7 @@ impl Codex {
             }
             (Call::Thread, Ok(reply)) => match reply["thread"]["id"].as_str() {
                 Some(_) if !is_guarded(reply) => {
-                    out.push(Out::Broken("Codex의 안전 모드를 켜지 못했어요.".into()));
+                    out.push(Out::Broken(unguarded(ME)));
                 }
                 Some(id) => {
                     self.thread = Some(id.into());
@@ -205,7 +205,8 @@ impl Codex {
                 }
                 self.completed(item, ours, out);
                 if let (Some(id), Some(_)) = (item["id"].as_str(), step(item)) {
-                    out.push(Out::Over(id.into()));
+                    let worked = !matches!(item["status"].as_str(), Some("failed" | "declined"));
+                    out.push(Out::Over(id.into(), worked));
                 }
             }
             "serverRequest/resolved" => out.push(Out::AskGone(params["requestId"].to_string())),
@@ -424,7 +425,7 @@ fn is_guarded(thread: &Value) -> bool {
     matches!(sandbox, Some("workspaceWrite" | "readOnly")) && thread["approvalPolicy"] != "never"
 }
 
-fn how_it_ended(turn: &Value, out: &mut Vec<Out>) -> Result<(), String> {
+fn how_it_ended(turn: &Value, out: &mut Vec<Out>) -> Result<(), Halt> {
     match turn["status"].as_str() {
         Some("completed") => Ok(()),
         Some("interrupted") => Err("Codex가 하던 일을 멈췄어요.".into()),
@@ -663,14 +664,14 @@ mod tests {
         ] {
             let began = Out::Began("1".into(), expected);
             assert_eq!(item("item/started", what.clone()), [began]);
-            assert_eq!(item("item/completed", what), [Out::Over("1".into())]);
+            assert_eq!(item("item/completed", what), [Out::Over("1".into(), true)]);
         }
         let search = json!({"type": "webSearch", "id": "2", "query": "rust"});
         assert_eq!(
             item("item/completed", search),
             [
                 Out::Began("2".into(), work(Deed::Web, "rust")),
-                Out::Over("2".into())
+                Out::Over("2".into(), true)
             ]
         );
     }

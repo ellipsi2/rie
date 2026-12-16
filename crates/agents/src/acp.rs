@@ -120,9 +120,7 @@ impl Acp {
             }
             (Call::Mode(at), Err(_)) if at + 1 < MODES.len() => self.set_mode(at + 1, out),
             (Call::Mode(_), Err(_)) => {
-                out.push(Out::Broken(
-                    "Antigravity의 안전 모드를 켜지 못했어요.".into(),
-                ));
+                out.push(Out::Broken(unguarded(ME)));
             }
             (Call::Initialize | Call::Session, Err(error)) => {
                 say_error(error, out);
@@ -244,7 +242,7 @@ impl Acp {
         if let Some("completed" | "failed") = status {
             self.tools.remove(id);
             if self.steps.remove(id).is_some() {
-                out.push(Out::Over(id.into()));
+                out.push(Out::Over(id.into(), status == Some("completed")));
             }
         }
     }
@@ -532,7 +530,10 @@ mod tests {
         let same = json!({"status": "in_progress"});
         assert_eq!(update(&mut acp, call(same)), []);
         let failed = json!({"status": "failed"});
-        assert_eq!(update(&mut acp, call(failed)), [Out::Over("c".into())]);
+        assert_eq!(
+            update(&mut acp, call(failed)),
+            [Out::Over("c".into(), false)]
+        );
         assert_eq!(update(&mut acp, call(json!({"title": "late"}))), []);
     }
 

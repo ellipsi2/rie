@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use rie_app::{Hands, SCENES, Ui, app};
 use rie_core::{
-    AgentEvent, Approval, ApprovalId, Body, Deed, Effect, Input, JobId, Knob, Mic, Phase, Pick,
-    Reply, Room, Speaker, State, Voices, Work,
+    AgentEvent, Approval, ApprovalId, Body, Deed, Effect, Finding, Input, Job, JobId, Knob, Mic,
+    Phase, Pick, Reply, Room, Speaker, State, Voices, Work,
 };
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 
@@ -633,10 +633,19 @@ fn a_working_job_shows_what_it_does_and_for_how_long() {
     }
     assert!(shown(&w, "1분 6초"), "nothing happened but time");
 
-    w.happens(Input::Agent(job, AgentEvent::Over("1".into())));
+    w.happens(Input::Agent(job, AgentEvent::Over("1".into(), true)));
     assert!(shown(&w, "명령 실행") && shown(&w, "bun test"));
     assert!(!shown(&w, "명령 실행 중") && shown(&w, "생각하는 중"));
 
     w.happens(Input::Agent(job, AgentEvent::Finished));
     assert!(!shown(&w, "생각하는 중") && shown(&w, "bun test"));
+    assert!(shown(&w, Job::CHECKING));
+    let found = |finding| Input::Examined {
+        job,
+        round: 1,
+        finding,
+    };
+    w.happens(found(Ok(Finding::Done)));
+    assert!(!shown(&w, Job::CHECKING));
+    assert_eq!(w.state().jobs[0].phase, Phase::Done);
 }

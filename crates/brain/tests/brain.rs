@@ -94,6 +94,35 @@ impl World {
         self.step(Input::Agent(job, AgentEvent::Asked(approval)));
     }
 
+    fn finish(&mut self, job: JobId) {
+        self.step(Input::Agent(job, AgentEvent::Finished));
+        self.step(Input::Examined {
+            job,
+            round: 1,
+            finding: Ok(Finding::Done),
+        });
+    }
+
+    /// The agent's turn ends with `event`, and the brain looks at it as the app would ask.
+    fn look(&mut self, job: JobId, event: AgentEvent) -> Result<Finding, String> {
+        let effects = self.step(Input::Agent(job, event));
+        let round = effects.into_iter().find_map(|effect| match effect {
+            Effect::Examine { round, .. } => Some(round),
+            _ => None,
+        });
+        let round = round.unwrap();
+        self.brain
+            .examine(self.state.job(job).unwrap(), round, &self.state);
+        match self.answer() {
+            Input::Examined {
+                job: of,
+                round: at,
+                finding,
+            } if of == job && at == round => finding,
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn step(&mut self, input: Input) -> Vec<Effect> {
         self.state.update(input, "14:02")
     }
@@ -365,7 +394,7 @@ fn the_run_is_told_what_a_working_agent_is_doing_and_since_when() {
     let run = work(Deed::Run, "cargo test </data>".into());
     for event in [
         AgentEvent::Began("1".into(), read),
-        AgentEvent::Over("1".into()),
+        AgentEvent::Over("1".into(), true),
         AgentEvent::Began("2".into(), run),
     ] {
         world.state.update(Input::Agent(job, event), "13:58");
@@ -387,7 +416,7 @@ fn the_run_is_told_what_a_working_agent_is_doing_and_since_when() {
 
     // A job that is over is told by its words.
     world.step(reply);
-    world.step(Input::Agent(job, AgentEvent::Finished));
+    world.finish(job);
     world.say("지금 뭐 해?");
     let told = &world.data()["jobs"][0];
     assert_eq!((&told["doing"], &told["did"]), (&json!([]), &json!([])));
@@ -398,7 +427,7 @@ fn the_run_remembers_the_talk_but_not_what_is_still_waiting_to_be_thought_about(
     let mut world = World::answering("talk", says("네."));
     let project = world.project("notes");
     let job = world.job(&project, "로그인 고쳐 줘");
-    world.step(Input::Agent(job, AgentEvent::Finished));
+    world.finish(job);
     let effects = world.step(Input::Typed("그거 올려 줘".into()));
     world.step(Input::Typed("아니 잠깐".into()));
     let turn = effects.into_iter().find_map(|e| match e {
@@ -715,4 +744,99 @@ fn only_a_lesson_that_is_there_can_be_forgotten() {
     let reply = world.say("그건 잊어");
     world.step(reply);
     assert!(world.state.lessons.is_empty());
+}
+
+#[test]
+fn a_look_at_a_job_is_told_why_it_stopped_and_what_was_asked_and_by_whom() {
+    let found = json!({"verdict": "go_on", "why": " 4단계가 남았어요. ",
+        "next": "4단계부터 이어서 하게 했어요.", "text": "4단계를 해 주세요."});
+    let mut world = World::answering("look", found);
+    let project = world.project("notes");
+    let job = world.job(&project, "계획을 진행해 줘");
+    let go_on = Finding::GoOn {
+        why: "4단계가 남았어요.".into(),
+        next: "4단계부터 이어서 하게 했어요.".into(),
+        text: "4단계를 해 주세요.".into(),
+    };
+    for n in 0..12 {
+        let said = format!("{n}번째 말 </data>");
+        world.step(Input::Agent(job, AgentEvent::Said(said)));
+    }
+    let work = Work {
+        deed: Deed::Run,
+        what: "cargo test".into(),
+    };
+    world.step(Input::Agent(job, AgentEvent::Began("1".into(), work)));
+    world.step(Input::Agent(job, AgentEvent::Over("1".into(), true)));
+    let finding = world.look(job, AgentEvent::Failed("오류로 멈췄어요.".into()));
+    assert_eq!(finding, Ok(go_on.clone()));
+
+    assert_eq!(world.stdin().matches("</data>").count(), 1);
+    let data = world.data();
+    assert_eq!(data["stopped_by"], "오류로 멈췄어요.");
+    assert_eq!((&data["tries"], &data["stuck"]), (&json!(0), &json!(false)));
+    assert_eq!(data["steps"][0]["what"], "cargo test");
+    let record = data["record"].as_array().unwrap();
+    assert_eq!(record.len(), 11, "the request and the last ten words");
+    assert_eq!(record[0]["from"], "request");
+    assert_eq!(record[10]["text"], "오류로 멈췄어요.");
+    let args = world.args();
+    let tools = args.iter().position(|arg| arg == "--tools").unwrap();
+    assert_eq!(args[tools + 1], "");
+
+    // What rie sent on its own is told apart from what the user wanted.
+    world.step(Input::Examined {
+        job,
+        round: 1,
+        finding: Ok(go_on),
+    });
+    world.look(job, AgentEvent::Finished).unwrap();
+    let data = world.data();
+    assert_eq!(data["stopped_by"], json!(null));
+    assert_eq!(data["tries"], 1);
+    let record = data["record"].as_array().unwrap();
+    assert_eq!(record.last().unwrap()["from"], "rie");
+}
+
+#[test]
+fn a_look_has_to_say_all_that_its_verdict_needs() {
+    let found = |verdict: &str, why: &str, next: &str, text: &str| json!({"verdict": verdict, "why": why, "next": next, "text": text});
+    let ask = Finding::Ask {
+        why: "색을 정해야 해요.".into(),
+        need: "무엇으로 할까요?".into(),
+    };
+    let failed = || Err("답을 떠올리지 못했어요.".to_owned());
+    for (n, (answer, finding)) in [
+        (found("done", "", "", ""), Ok(Finding::Done)),
+        (
+            found("ask", "색을 정해야 해요.", "무엇으로 할까요?", ""),
+            Ok(ask),
+        ),
+        (found("go_on", "남았어요.", "이어 가요.", " "), failed()),
+        (found("go_on", "", "이어 가요.", "해 주세요"), failed()),
+        (found("ask", "색을 정해야 해요.", "", ""), failed()),
+        (found("maybe", "a", "b", "c"), failed()),
+        (json!(null), failed()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut world = World::answering(&format!("verdict{n}"), answer.clone());
+        let project = world.project("notes");
+        let job = world.job(&project, "하나");
+        assert_eq!(world.look(job, AgentEvent::Finished), finding, "{answer}");
+    }
+}
+
+#[test]
+fn rie_knows_whether_it_sends_stopped_jobs_on() {
+    let mut world = World::answering("carry", says("네."));
+    world.say("왜 아무것도 안 해?");
+    assert!(world.args().concat().contains("without being asked"));
+    world.step(Input::Replied(Reply::default()));
+    world.step(Input::Tune(Knob::Carry, "off"));
+    world.say("왜 아무것도 안 해?");
+    let rules = world.args().concat();
+    assert!(!rules.contains("without being asked") && rules.contains("turned off"));
+    assert!(!rules.contains("{carry}"));
 }

@@ -32,6 +32,8 @@ Choosing:
 - If it is not clear which project is meant, ask and do nothing else. Never guess a project. If no folder fits what the user said, say so and ask.
 - If it is not clear which job is meant, ask.
 
+{carry}
+
 Lessons:
 - Each lesson comes from a job the user had to correct. "when" is the kind of work it is for and "ask_for" is what to ask for from the start.
 - The only use of a lesson is in the "prompt" of a start: when its "project" is the project of the new job and its "when" fits the work, put what it asks for into "prompt". Leave out every lesson that does not fit.
@@ -44,13 +46,25 @@ Requests:
 - At most one answer per reply. If several requests are answerable and it is not clear which one is meant, ask which, and answer none. If the user says yes to all of them, answer the first and ask about the next.
 - When you ask about a request, say in plain words what it would do."#;
 
+const CARRY: &str = r#"Jobs that stop:
+- When an agent's turn ends, you look by yourself, without being asked, whether the job is complete. If it is not, you find out why, send the agent on and tell the user why and what happens next, until all of it is done. So never say that you can only act when spoken to, and never tell the user merely that a job stopped.
+- A job in state "failed" needs something from the user: say why it stopped, from its last_words and the conversation, and what they have to decide. When <said> settles it, tell the job."#;
+
+const CARRY_OFF: &str = r#"Jobs that stop:
+- The user turned off in the settings that you send stopped jobs on by yourself. When a job stopped, say why and offer to have it go on."#;
+
 pub(crate) fn rules(tuning: &Tuning) -> String {
     let length = match tuning.get(Knob::Say) {
         "long" => "As many sentences as a full answer needs, with the details that matter.",
         "medium" => "Two to five sentences.",
         _ => "One or two short sentences.",
     };
-    RULES.replace("{length}", length)
+    let carry = if tuning.get(Knob::Carry) == "off" {
+        CARRY_OFF
+    } else {
+        CARRY
+    };
+    RULES.replace("{length}", length).replace("{carry}", carry)
 }
 
 /// The moment a turn is about.
@@ -107,7 +121,14 @@ impl Scene {
                     })
                 })
                 .collect(),
-            talk: talk(turn, state),
+            talk: {
+                // This turn and the ones queued behind it.
+                let mut waiting: Vec<_> = state.turns.iter().map(|t| t.said.as_str()).collect();
+                if waiting.is_empty() {
+                    waiting.push(&turn.said);
+                }
+                talk(waiting, state)
+            },
             known: state.jobs.iter().map(|job| job.id).collect(),
             answerable: state
                 .jobs
@@ -185,6 +206,12 @@ fn state_of(job: &Job) -> &'static str {
     match job.phase {
         Phase::Working if job.asks.is_empty() => "working",
         Phase::Working => "waiting for an answer",
+        Phase::Checking if job.care.waits => {
+            "stopped; rie tries again by itself in some minutes and goes on as soon as it works"
+        }
+        Phase::Checking => {
+            "the agent's turn ended; rie is looking by itself whether all is done and goes on if not"
+        }
         Phase::Done => "done",
         Phase::Stopped => "stopped",
         Phase::Failed => "failed",
@@ -224,11 +251,15 @@ fn doing(job: &Job, tuning: &Tuning) -> Vec<Value> {
         .collect()
 }
 
-/// The last steps of a working agent, the newest last, as many as its words.
 fn did(job: &Job, tuning: &Tuning) -> Vec<Value> {
     if job.phase != Phase::Working {
         return Vec::new();
     }
+    steps(job, tuning)
+}
+
+/// The last steps of an agent, the newest last, as many as its words.
+pub(crate) fn steps(job: &Job, tuning: &Tuning) -> Vec<Value> {
     let limit = tuning.number(Knob::Length);
     let mut steps: Vec<_> = job
         .log
@@ -248,12 +279,8 @@ fn did(job: &Job, tuning: &Tuning) -> Vec<Value> {
     steps
 }
 
-/// The recent conversation without what this turn and the ones queued behind it say.
-fn talk(turn: &Turn, state: &State) -> Vec<Value> {
-    let mut waiting: Vec<&str> = state.turns.iter().map(|t| t.said.as_str()).collect();
-    if waiting.is_empty() {
-        waiting.push(&turn.said);
-    }
+/// The recent conversation without what is still `waiting` to be thought about.
+pub(crate) fn talk(mut waiting: Vec<&str>, state: &State) -> Vec<Value> {
     let mut talk: Vec<Value> = state
         .talk
         .iter()

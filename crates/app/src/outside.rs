@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use rie_agents::Runner;
 use rie_brain::Brain;
-use rie_core::{Effect, Knob, Report, State};
+use rie_core::{Effect, Input, Knob, Report, State};
 use rie_voice::Voice;
 
 use crate::Hands;
@@ -33,6 +35,7 @@ pub struct Outside {
     voice: Voice,
     brain: Brain,
     runner: Runner,
+    report: Report,
 }
 
 impl Outside {
@@ -40,7 +43,8 @@ impl Outside {
         Self {
             voice: Voice::with_parts(settings.voice, settings.devices, report.clone()),
             brain: Brain::new(settings.brain, report.clone()),
-            runner: Runner::new(settings.agents, report),
+            runner: Runner::new(settings.agents, report.clone()),
+            report,
         }
     }
 }
@@ -61,6 +65,22 @@ impl Hands for Outside {
                 self.voice.speak(message, voice, text, &state.tuning);
             }
             Effect::AskBrain(turn) => self.brain.ask(turn, state),
+            Effect::Examine { job, round } => {
+                if let Some(job) = state.job(job) {
+                    self.brain.examine(job, round, state);
+                }
+            }
+            Effect::Wait {
+                job,
+                round,
+                seconds,
+            } => {
+                let report = self.report.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(seconds));
+                    report(Input::Due { job, round });
+                });
+            }
             Effect::Reflect(job) => {
                 if let Some(job) = state.job(job) {
                     self.brain.reflect(job, state);
@@ -86,7 +106,7 @@ impl Hands for Outside {
                 allow,
             } => self.runner.answer(job, approval, allow),
             Effect::StopJob(job) => self.runner.stop(job),
-            Effect::ForgetJob(job) => self.runner.forget(job),
+            Effect::ForgetJob(job) => self.runner.forget(*job),
             Effect::WatchMicrophones(on) => self.voice.watch_microphones(on),
             Effect::ListVoices => self.voice.list_voices(),
             Effect::PlaySample { voice, url } => self.voice.play_sample(voice, url),

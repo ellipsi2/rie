@@ -42,11 +42,14 @@ pub(crate) struct Record {
 impl Record {
     pub(crate) fn new(job: &Job, state: &State) -> Self {
         let limit = state.tuning.number(Knob::Length);
-        let first = job.log.iter().find(|m| m.from == Speaker::Rie);
+        let first = job.told().next();
         let record: Vec<_> = job
             .log
             .iter()
-            .filter(|message| !matches!(message.body, Body::Did(_)))
+            // What rie said on its own is nothing the first request should have asked for.
+            .filter(|message| {
+                !matches!(message.body, Body::Did(_)) && !job.care.is_nudge(message.id)
+            })
             .map(|message| {
                 let mut line = line(message, limit);
                 if message.from == Speaker::Rie {

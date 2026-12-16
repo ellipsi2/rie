@@ -107,7 +107,7 @@ pub fn doing(ui: &Ui, job: &Job, at: usize, t: &Theme) -> El {
     };
     let (words, what) = match work {
         Some(work) => (work.deed.going_on(), job.about(work)),
-        None => (Job::THINKING, ""),
+        None => (job.between_steps(), ""),
     };
     let mut line = step(words, what, t)
         .key(format!("doing-{at}"))

@@ -135,6 +135,7 @@ fn job_row(ui: &Ui, job: &Job, t: &Theme) -> El {
     let condition = match (state, &job.phase) {
         (Mark::Waiting, _) => "허락 기다리는 중",
         (_, Phase::Working) => "일하는 중",
+        (_, Phase::Checking) => job.between_steps(),
         (_, Phase::Done) => "끝남",
         (_, Phase::Stopped | Phase::Failed) => "멈춤",
     };

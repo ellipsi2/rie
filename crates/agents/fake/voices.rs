@@ -22,6 +22,10 @@ pub trait Voice {
     fn take_back(&mut self);
     /// Gives the next request the number of the last one.
     fn recount(&mut self);
+    /// Only Claude Code has such an end.
+    fn leave_unchecked(&mut self) {
+        unimplemented!()
+    }
     fn end(&mut self, finished: bool);
 }
 
@@ -34,6 +38,7 @@ pub struct Claude {
     signed_in: bool,
     asked: u64,
     prompts: Vec<Value>,
+    unchecked: bool,
 }
 
 impl Claude {
@@ -43,6 +48,7 @@ impl Claude {
             signed_in,
             asked: 0,
             prompts: Vec::new(),
+            unchecked: false,
         }
     }
 
@@ -128,10 +134,23 @@ impl Voice for Claude {
         tell(json!({"type": "control_cancel_request", "request_id": self.asked.to_string()}));
     }
 
+    fn leave_unchecked(&mut self) {
+        self.unchecked = true;
+    }
+
     fn end(&mut self, finished: bool) {
         let prompts = std::mem::take(&mut self.prompts);
         let mut result = json!({"type": "result", "subtype": "success", "is_error": false,
             "result": "", "user_message_uuids": prompts});
+        if std::mem::take(&mut self.unchecked) {
+            // An answer and an error in one: the words are those of Claude Code 2.1.348.
+            result["is_error"] = true.into();
+            result["errors"] = json!([
+                "Auto mode could not check some actions Claude tried, so they did not run: \
+                 Bash (4 calls). To run them, try again or use another permission mode. \
+                 [auto_mode_unchecked]"
+            ]);
+        }
         if !finished {
             result["subtype"] = "error_during_execution".into();
             result["is_error"] = true.into();

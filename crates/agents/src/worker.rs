@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use rie_core::{Agent, AgentEvent, Approval, ApprovalId, Input, JobId, Report};
+use rie_core::{Agent, AgentEvent, Approval, ApprovalId, Cure, Halt, Input, JobId, Report};
 use uuid::Uuid;
 
 use crate::acp::Acp;
@@ -74,6 +74,9 @@ struct Live {
     silent: bool,
     mute: bool,
     exited: bool,
+    /// It ran into something that has to come back from outside, such as the sign-in, and may
+    /// never notice that it did.
+    stale: bool,
     /// Set once it is ending by itself.
     over_by: Option<Instant>,
 }
@@ -191,10 +194,13 @@ impl Worker {
                 self.report(report, AgentEvent::AskGone(id));
             }
         }
+        if self.live.as_ref().is_some_and(|live| live.stale) {
+            self.close(report, events);
+        }
         if self.live.is_none() {
             match self.open(config, report, events) {
                 Ok(live) => self.live = live,
-                Err(why) => self.report(report, AgentEvent::Failed(why)),
+                Err(halt) => self.report(report, AgentEvent::Failed(halt)),
             }
         }
         if let Some(live) = &mut self.live {
@@ -211,7 +217,7 @@ impl Worker {
         config: &Config,
         report: &Report,
         events: &Receiver<Event>,
-    ) -> Result<Option<Live>, String> {
+    ) -> Result<Option<Live>, Halt> {
         let workdir = match &self.workdir {
             Some(workdir) => workdir.clone(),
             None => folder::make(
@@ -220,14 +226,15 @@ impl Worker {
                 self.job,
                 &self.title,
                 self.carry,
-            )?,
+            )
+            .map_err(|why| Halt::new(Cure::User, why))?,
         };
         if self.workdir.is_none() {
             self.workdir = Some(workdir.clone());
             self.report_session(report);
         }
         if !workdir.is_dir() {
-            return Err("작업하던 폴더가 없어졌어요.".into());
+            return Err(Halt::new(Cure::User, "작업하던 폴더가 없어졌어요."));
         }
         while let Ok(event) = events.try_recv() {
             if let Event::Command(command) = event {
@@ -252,11 +259,13 @@ impl Worker {
         let program = config.program(self.agent);
         let child = Child::start(program, &protocol.args(), &workdir, tell).map_err(|_| {
             let name = self.agent.name();
-            if program.is_file() {
+            let why = if program.is_file() {
                 format!("{name}를 실행하지 못했어요.")
             } else {
                 format!("{name}를 찾지 못했어요. 설치되어 있는지 확인해 주세요.")
-            }
+            };
+            // A tool that updates itself is gone for a moment, too.
+            Halt::new(Cure::Later, why)
         })?;
         let mut hello = Vec::new();
         protocol.open(&mut hello);
@@ -275,6 +284,7 @@ impl Worker {
             silent: false,
             mute: false,
             exited: false,
+            stale: false,
             over_by: None,
         }))
     }
@@ -325,7 +335,7 @@ impl Worker {
                 Out::Said(text) => AgentEvent::Said(text),
                 Out::Changed(change) => AgentEvent::Changed(change),
                 Out::Began(step, work) => AgentEvent::Began(step, work),
-                Out::Over(step) => AgentEvent::Over(step),
+                Out::Over(step, worked) => AgentEvent::Over(step, worked),
                 Out::Ask(ask) => {
                     // Tools count their requests from zero again in every session, and an
                     // old yes must never fit a new request.
@@ -360,10 +370,12 @@ impl Worker {
                 Out::Ended(how) => {
                     live.working = false;
                     live.refuse_all();
+                    live.stale = matches!(&how, Err(halt) if halt.cure == Cure::Later);
                     how.map_or_else(AgentEvent::Failed, |()| AgentEvent::Finished)
                 }
-                Out::Broken(why) => {
-                    self.report(report, AgentEvent::Failed(why));
+                Out::Broken(halt) => {
+                    self.forget_lost(&halt);
+                    self.report(report, AgentEvent::Failed(halt));
                     self.close(report, events);
                     return;
                 }
@@ -391,7 +403,7 @@ impl Worker {
         } else if !live.protocol.ready() {
             if live.working {
                 let why = format!("{}가 대답하지 않아요.", self.agent.name());
-                self.report(report, AgentEvent::Failed(why));
+                self.report(report, AgentEvent::Failed(why.into()));
             }
             self.close(report, events);
         }
@@ -413,9 +425,17 @@ impl Worker {
             {
                 signed_out(self.agent)
             } else {
-                format!("{}가 갑자기 꺼졌어요.", self.agent.name())
+                format!("{}가 갑자기 꺼졌어요.", self.agent.name()).into()
             };
+            self.forget_lost(&why);
             self.report(report, AgentEvent::Failed(why));
+        }
+    }
+
+    /// Without a session to go by, the next message starts a new one with all that was said.
+    fn forget_lost(&mut self, halt: &Halt) {
+        if halt.cure == Cure::Afresh {
+            self.session = None;
         }
     }
 

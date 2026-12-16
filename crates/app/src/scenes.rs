@@ -1,8 +1,8 @@
 //! Still moments of the window for headless pictures, each reached the way the app would.
 
 use rie_core::{
-    Action, Agent, AgentEvent, Approval, ApprovalId, Deed, FileChange, Input, JobId, Knob,
-    Microphones, Pick, Reply, Room, Speaking, State, Voice, Work,
+    Action, Agent, AgentEvent, Approval, ApprovalId, Cure, Deed, FileChange, Finding, Halt, Input,
+    JobId, Knob, Microphones, Pick, Reply, Room, Speaking, State, Voice, Work,
 };
 
 use crate::Ui;
@@ -106,14 +106,36 @@ pub const SCENES: &[Scene] = &[
         ui.show(then(past(), |s| {
             let login = s.job(LOGIN);
             s.at("14:13", Input::Agent(login, AgentEvent::Finished));
+            s.found("14:13", login, Finding::Done);
             s.at("14:13", Input::Open(Room::Job(login)));
+        }))
+    }),
+    ("checking", |ui| {
+        ui.show(then(past(), |s| {
+            let login = s.job(LOGIN);
+            s.at("14:13", Input::Agent(login, AgentEvent::Finished));
+            s.at("14:13", Input::Open(Room::Job(login)));
+        }))
+    }),
+    ("sent-on", |ui| ui.show(sent_on())),
+    ("sent-on-job", |ui| {
+        ui.show(then(sent_on(), |s| {
+            let login = s.job(LOGIN);
+            s.at("14:13", Input::Open(Room::Job(login)));
+        }))
+    }),
+    ("waiting-to-go-on", |ui| {
+        ui.show(then(past(), |s| {
+            let pay = s.job("결제 오류 찾기");
+            let halt = Halt::new(Cure::Later, "Codex의 사용량을 다 썼어요.");
+            s.at("14:13", Input::Agent(pay, AgentEvent::Failed(halt)));
         }))
     }),
     ("failed", |ui| {
         ui.show(then(past(), |s| {
             let pay = s.job("결제 오류 찾기");
-            let why = "Codex가 응답하지 않아요.";
-            s.at("14:13", Input::Agent(pay, AgentEvent::Failed(why.into())));
+            let halt = Halt::new(Cure::User, "작업하던 폴더가 없어졌어요.");
+            s.at("14:13", Input::Agent(pay, AgentEvent::Failed(halt)));
             s.at("14:13", Input::Open(Room::Job(pay)));
         }))
     }),
@@ -162,9 +184,9 @@ pub const SCENES: &[Scene] = &[
             let login = s.job(LOGIN);
             for event in [
                 began("1", Deed::Read, "/Users/me/notes-app/src/login.ts"),
-                AgentEvent::Over("1".into()),
+                AgentEvent::Over("1".into(), true),
                 began("2", Deed::Search, "password"),
-                AgentEvent::Over("2".into()),
+                AgentEvent::Over("2".into(), true),
                 began("3", Deed::Run, "bun test --coverage"),
                 began(
                     "4",
@@ -181,6 +203,7 @@ pub const SCENES: &[Scene] = &[
         ui.show(then(past(), |s| {
             let login = s.job(LOGIN);
             s.at("14:11", Input::Agent(login, AgentEvent::Finished));
+            s.found("14:11", login, Finding::Done);
             let more = Action::Tell {
                 job: login,
                 text: "로그아웃도 봐 줘.".into(),
@@ -209,6 +232,20 @@ struct Story(State);
 impl Story {
     fn at(&mut self, now: &str, input: Input) {
         self.0.update(input, now);
+    }
+
+    /// What came of looking at the first turn of `job`.
+    fn found(&mut self, now: &str, job: JobId, finding: Finding) {
+        let finding = Ok(finding);
+        let round = 1;
+        self.at(
+            now,
+            Input::Examined {
+                job,
+                round,
+                finding,
+            },
+        );
     }
 
     fn settings(&mut self) {
@@ -383,6 +420,22 @@ fn waiting() -> State {
         );
         let login = s.job(LOGIN);
         s.at("14:12", Input::Agent(login, AgentEvent::Asked(request())));
+    })
+}
+
+/// The login job broke off and rie sent it on by itself.
+fn sent_on() -> State {
+    then(past(), |s| {
+        let login = s.job(LOGIN);
+        let why = "자동 모드가 명령 몇 개의 안전을 확인하지 못해서 그 명령이 실행되지 않았어요.";
+        s.at("14:12", Input::Agent(login, AgentEvent::Failed(why.into())));
+        let finding = Finding::GoOn {
+            why: "자동 모드가 안전을 확인하지 못한 명령이 있었고, 로그아웃 화면이 남았어요.".into(),
+            next: "막힌 명령을 하나씩 다시 해 보고 로그아웃 화면까지 이어서 하게 했어요.".into(),
+            text: "실행되지 않은 명령을 한 번에 하나씩 다시 해 주세요. 그다음 로그아웃 화면까지 마쳐 주세요."
+                .into(),
+        };
+        s.found("14:12", login, finding);
     })
 }
 
