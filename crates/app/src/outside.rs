@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use rie_agents::Runner;
+use rie_agents::{Runner, Source};
 use rie_brain::Brain;
-use rie_core::{Effect, Input, Knob, Report, State};
+use rie_core::{Base, Effect, Input, Knob, Report, State};
 use rie_voice::Voice;
 
 use crate::Hands;
@@ -51,7 +51,12 @@ impl Outside {
 
 impl Hands for Outside {
     fn act(&mut self, effect: Effect, state: &State) {
-        let carry = state.tuning.get(Knob::Changes) == "take";
+        let source = |after: Option<&Base>| match after {
+            Some(base) => Source::Folder(base.folder.clone()),
+            None => Source::Project {
+                carry: state.tuning.get(Knob::Changes) == "take",
+            },
+        };
         match effect {
             Effect::StartListening => {
                 let microphone = state.choices.microphone.as_ref();
@@ -64,11 +69,9 @@ impl Hands for Outside {
                 let voice = state.choices.voice.as_ref().map(|v| v.id.clone());
                 self.voice.speak(message, voice, text, &state.tuning);
             }
-            Effect::AskBrain(turn) => self.brain.ask(turn, state),
-            Effect::Examine { job, round } => {
-                if let Some(job) = state.job(job) {
-                    self.brain.examine(job, round, state);
-                }
+            Effect::AskBrain(turn) => self.brain.ask(turn, state, &self.runner.installed()),
+            Effect::Weigh { run, news } => {
+                self.brain.weigh(run, news, state, &self.runner.installed());
             }
             Effect::Wait {
                 job,
@@ -92,12 +95,15 @@ impl Hands for Outside {
                 project,
                 title,
                 prompt,
+                after,
             } => {
-                self.runner.start(job, agent, project, title, prompt, carry);
+                let source = source(after.as_ref());
+                self.runner
+                    .start(job, agent, project, title, prompt, source);
             }
             Effect::TellJob { job, text } => {
                 if let Some(job) = state.job(job) {
-                    self.runner.tell(job, text, carry);
+                    self.runner.tell(job, text, source(job.after.as_ref()));
                 }
             }
             Effect::AnswerJob {

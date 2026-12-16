@@ -14,9 +14,12 @@ use rie_voice::{Ask, KeyStore, Microphone, Open, Parts, Playback, Sink, Speaker,
 
 const CLAUDE: &str = r##"#!/bin/sh
 case "$*" in
-*'"verdict"'*)
-  cat > /dev/null
-  echo '{"type":"result","structured_output":{"verdict":"done","why":"","next":"","text":""}}'
+*'"stands":{'*)
+  case "$(cat)" in
+  *'"happened":"request"'*) found='"stands":"needs_user","say":"허락할까요?"' ;;
+  *) found='"stands":"done","say":"고쳤어요."' ;;
+  esac
+  printf '{"type":"result","structured_output":{%s,"plan":"keep","actions":[]}}\n' "$found"
   exit ;;
 *'"evidence"'*)
   cat > /dev/null
@@ -165,6 +168,7 @@ impl World {
             workdir: None,
             session: None,
             phase: Phase::Done,
+            after: None,
             asks: Vec::new(),
             log: Vec::new(),
             doing: Vec::new(),
@@ -329,14 +333,18 @@ fn what_one_job_had_to_be_told_is_asked_for_from_the_start_in_the_next() {
 /// look answers from what it is told, so it only sends on a job whose record shows the cause.
 const UNCHECKED: &str = r##"#!/bin/sh
 case "$*" in
-*'"verdict"'*)
+*'"stands":{'*)
   asked=$(cat)
+  id=$(printf '%s' "$asked" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  do=
   case "$asked" in
-  *"4단계도 마쳤습니다"*) found='"verdict":"done","why":"","next":"","text":""' ;;
-  *"auto_mode_unchecked"*"stopped_by\":\"자동 모드"*) found='"verdict":"go_on","why":"자동 모드가 명령 네 개를 확인하지 못했고 4단계가 남았어요.","next":"막힌 명령부터 다시 하게 했어요.","text":"실행되지 않은 명령을 하나씩 다시 하고 4단계를 마쳐 주세요."' ;;
-  *) found='"verdict":"ask","why":"까닭이 기록에 없어요.","next":"?","text":""' ;;
+  *"4단계도 마쳤습니다"*) found='"stands":"done","say":"네 단계를 다 마쳤어요. 커밋은 하지 않았으니 할지 정해 주세요."' ;;
+  *"auto_mode_unchecked"*"stopped_by\":\"자동 모드"* | *"stopped_by\":\"자동 모드"*"auto_mode_unchecked"*)
+    found='"stands":"going_on","say":"막힌 명령부터 다시 하게 했어요."'
+    do="{\"do\":\"tell\",\"job\":$id,\"text\":\"실행되지 않은 명령을 하나씩 다시 하고 4단계를 마쳐 주세요.\"}" ;;
+  *) found='"stands":"needs_user","say":"까닭이 기록에 없어요."' ;;
   esac
-  printf '{"type":"result","structured_output":{%s}}\n' "$found"
+  printf '{"type":"result","structured_output":{%s,"plan":"keep","actions":[%s]}}\n' "$found" "$do"
   exit ;;
 *--json-schema*)
   cat > /dev/null
@@ -383,8 +391,8 @@ fn a_job_stopped_by_unchecked_commands_is_brought_to_its_end_without_a_word_from
         texts(rie_core::Speaker::Rie),
         [
             "맡겼어요.",
-            "계획 진행 일이 멈췄어요. 자동 모드가 명령 네 개를 확인하지 못했고 4단계가 남았어요. 막힌 명령부터 다시 하게 했어요.",
-            "계획 진행 일이 끝났어요.",
+            "막힌 명령부터 다시 하게 했어요.",
+            "네 단계를 다 마쳤어요. 커밋은 하지 않았으니 할지 정해 주세요.",
         ]
     );
 }

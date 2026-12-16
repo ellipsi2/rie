@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::model::*;
 use crate::tuning::Knob;
@@ -20,11 +20,10 @@ pub enum Input {
     BrainFailed(String),
     /// The app is up again and can send on what was cut off when it closed.
     Woke,
-    /// What became of looking at a job whose turn ended, or why that failed.
-    Examined {
-        job: JobId,
-        round: u64,
-        finding: Result<Finding, String>,
+    /// What the brain decided in the run with this number, or why it could not.
+    Weighed {
+        run: u64,
+        decision: Result<Decision, String>,
     },
     /// The time [`Effect::Wait`] was for is up.
     Due {
@@ -79,11 +78,10 @@ pub enum Effect {
         text: String,
     },
     AskBrain(Turn),
-    /// Look at a job whose turn ended: whether it is complete, what was in the way if not, and
-    /// how it goes on.
-    Examine {
-        job: JobId,
-        round: u64,
+    /// Decide what follows from something that happened in a job, without a word from the user.
+    Weigh {
+        run: u64,
+        news: News,
     },
     /// Report [`Input::Due`] after this many seconds.
     Wait {
@@ -99,6 +97,7 @@ pub enum Effect {
         project: PathBuf,
         title: String,
         prompt: String,
+        after: Option<Base>,
     },
     /// Say something more to a job, continuing its session if it has ended.
     TellJob {
@@ -201,18 +200,17 @@ impl State {
             }
 
             Input::Woke => self.wake(now, &mut out),
-            Input::Examined {
-                job,
-                round,
-                finding,
-            } => {
-                if self.is_checking(job, round) {
-                    self.follow(job, finding, now, &mut out);
+            // The number of a run that was called off for the user's words fits no more.
+            Input::Weighed { run, decision } if self.weighing == Some(run) => {
+                self.weighing = None;
+                if let Some(news) = self.news.pop_front() {
+                    self.follow(&news, decision, now, &mut out);
                 }
             }
+            Input::Weighed { .. } => {}
             Input::Due { job, round } => {
                 if self.is_checking(job, round) {
-                    self.go_on(job, None, now, &mut out);
+                    self.try_again(job, now, &mut out);
                 }
             }
 
@@ -329,6 +327,7 @@ impl State {
                 }
             }
         }
+        self.weigh_next(&mut out);
         out
     }
 
@@ -387,6 +386,9 @@ impl State {
             return;
         }
         self.talk_push(Speaker::User, Body::Text(said.clone()), now);
+        self.alone = 0;
+        // The user goes first. What was being weighed is weighed again with what they said.
+        self.weighing = None;
         self.turns.push_back(Turn { said, could_answer });
         if self.turns.len() == 1 {
             self.think_next(out);
@@ -400,6 +402,39 @@ impl State {
         }
     }
 
+    /// Called after every input, so that a run thinks about the first piece of news whenever the
+    /// user is not waiting for an answer. One at a time, as each decision can change the plan the
+    /// next one rests on.
+    fn weigh_next(&mut self, out: &mut Vec<Effect>) {
+        if !self.turns.is_empty() {
+            return;
+        }
+        while let Some(news) = self.news.front() {
+            if self.is_current(news) {
+                if self.weighing.is_none() {
+                    let news = news.clone();
+                    let run = self.fresh();
+                    self.weighing = Some(run);
+                    out.push(Effect::Weigh { run, news });
+                }
+                return;
+            }
+            self.news.pop_front();
+            self.weighing = None;
+        }
+    }
+
+    /// Whether there is still something to decide: the user or the agent can be faster.
+    fn is_current(&self, news: &News) -> bool {
+        match &news.what {
+            Happening::Ended { round } => {
+                self.is_checking(news.job, *round)
+                    && self.job(news.job).is_some_and(|job| !job.care.waits)
+            }
+            Happening::Asked(approval) => self.is_pending(news.job, approval),
+        }
+    }
+
     fn obey(&mut self, reply: Reply, turn: &Turn, now: &str, out: &mut Vec<Effect>) {
         let mut refused = None;
         for action in reply.actions {
@@ -409,9 +444,16 @@ impl State {
                     project,
                     title,
                     prompt,
+                    after,
                 } => {
-                    self.start(agent, project, title, prompt, now, out);
-                    Ok(())
+                    let order = Order {
+                        agent,
+                        project,
+                        title,
+                        prompt,
+                        after,
+                    };
+                    self.start(order, now, out)
                 }
                 Action::Tell { job, text } => self.tell(job, text, now, out),
                 Action::Answer { job, allow } => {
@@ -457,19 +499,38 @@ impl State {
             };
             refused = refused.or(done.err());
         }
+        if refused.is_none() {
+            self.change_plan(reply.plan);
+        }
         // The brain worded its reply as if everything worked, so a refusal replaces it.
         self.rie_says(refused.map_or(reply.say, str::to_owned), now, out);
     }
 
+    fn change_plan(&mut self, change: PlanChange) {
+        match change {
+            PlanChange::Keep => {}
+            PlanChange::Clear => self.plan = None,
+            PlanChange::Set(plan) => self.plan = Some(plan),
+        }
+    }
+
     fn start(
         &mut self,
-        agent: Agent,
-        project: PathBuf,
-        title: String,
-        prompt: String,
+        order: Order,
         now: &str,
         out: &mut Vec<Effect>,
-    ) {
+    ) -> Result<(), &'static str> {
+        let Order {
+            agent,
+            project,
+            title,
+            prompt,
+            after,
+        } = order;
+        let after = match after {
+            Some(after) => Some(self.hand_over(after, &project, out)?),
+            None => None,
+        };
         let id = JobId(self.fresh());
         self.jobs.push(Job {
             id,
@@ -479,6 +540,7 @@ impl State {
             workdir: None,
             session: None,
             phase: Phase::Working,
+            after: after.clone(),
             asks: Vec::new(),
             log: Vec::new(),
             doing: Vec::new(),
@@ -491,7 +553,34 @@ impl State {
             project,
             title,
             prompt,
+            after,
         });
+        Ok(())
+    }
+
+    /// Lets another job begin from the folder of `id`, which is over with that: nobody sends it
+    /// on while the new one does its work.
+    fn hand_over(
+        &mut self,
+        id: JobId,
+        project: &Path,
+        out: &mut Vec<Effect>,
+    ) -> Result<Base, &'static str> {
+        let job = self.job(id).ok_or("그 일을 찾지 못했어요.")?;
+        if job.project != project {
+            return Err("같은 프로젝트의 일만 이어받을 수 있어요.");
+        }
+        if job.phase == Phase::Working {
+            return Err("아직 일하고 있어서 이어받지 못했어요.");
+        }
+        let folder = job
+            .workdir
+            .clone()
+            .ok_or("작업 폴더를 만들지 못한 일이라 이어받을 것이 없어요.")?;
+        if job.phase == Phase::Checking {
+            self.settle(id, job.care.halt.is_none(), out);
+        }
+        Ok(Base { job: id, folder })
     }
 
     fn tell(
@@ -540,6 +629,13 @@ impl State {
         let Some(at) = self.jobs.iter().position(|j| j.id == id && !j.goes_on()) else {
             return false;
         };
+        // Its folder goes with it, and a job that takes over from it may still be copying that.
+        let is_needed = |j: &Job| {
+            j.workdir.is_none() && j.goes_on() && j.after.as_ref().is_some_and(|b| b.job == id)
+        };
+        if self.jobs.iter().any(is_needed) {
+            return false;
+        }
         let job = self.jobs.remove(at);
         if self.room == Room::Job(id) {
             self.room = Room::Rie;
@@ -619,11 +715,16 @@ impl State {
                     approval: approval.clone(),
                 };
                 self.log_push(id, from, ask.clone(), now);
+                // The buttons are there at once. rie speaks of it after looking whether the
+                // request fits the goal at all.
                 let message = self.talk_push(Speaker::Rie, ask, now);
-                out.push(Effect::Speak {
-                    message,
-                    text: ask_line(agent, &title, &approval),
-                });
+                if self.left_alone() > 0 {
+                    let what = Happening::Asked(approval.id);
+                    self.news.push_back(News { job: id, what });
+                } else {
+                    let text = ask_line(agent, &title, &approval);
+                    out.push(Effect::Speak { message, text });
+                }
             }
             AgentEvent::AskGone(approval) => job.asks.retain(|a| a.id != approval),
             AgentEvent::Finished => self.turn_over(id, None, now, out),
@@ -632,8 +733,8 @@ impl State {
         out.push(Effect::Save);
     }
 
-    /// The end of a turn is not the end of the job: unless the user turned it off, rie finds out
-    /// whether the job is complete and sends it on until it is.
+    /// The end of a turn is not the end of the job, and the end of a job not that of the goal:
+    /// rie looks at the result and decides what comes next.
     fn turn_over(&mut self, id: JobId, halt: Option<Halt>, now: &str, out: &mut Vec<Effect>) {
         let carries = self.carries();
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
@@ -642,7 +743,7 @@ impl State {
         let (agent, title) = (job.agent, job.title.clone());
         let care = &mut job.care;
         care.round += 1;
-        care.halt = halt.as_ref().map(|halt| halt.why.clone());
+        care.halt = halt.clone();
         let cure = halt.as_ref().map(|halt| halt.cure);
         if std::mem::take(&mut care.moved) {
             care.idle = 0;
@@ -655,23 +756,24 @@ impl State {
         }
         let (round, stuck) = (care.round, care.stuck());
         // Trying again and again for the same reason fills neither the record nor the talk.
-        let known = halt.is_some() && care.told == care.halt;
+        let known = halt
+            .as_ref()
+            .is_some_and(|h| care.told.as_ref() == Some(&h.why));
         if let Some(halt) = &halt
             && !known
         {
             let why = Body::Text(halt.why.clone());
             self.log_push(id, Speaker::Agent(agent), why, now);
         }
-        if !carries {
-            return match halt {
-                None => self.complete(id, None, now, out),
-                Some(Halt { why, .. }) => {
-                    let say = format!("{title} 일이 멈췄어요. {why} {AT_YOUR_WORD}");
-                    self.give_up(id, say, now, out);
-                }
-            };
+        // Even then the end of a job is looked at, as the user is owed an account of it.
+        if let Some(Halt { why, .. }) = &halt
+            && !carries
+        {
+            let say = format!("{title} 일이 멈췄어요. {why} {AT_YOUR_WORD}");
+            return self.give_up(id, say, now, out);
         }
         self.check(id);
+        let left = self.left_alone() > 0;
         match halt {
             Some(Halt {
                 why,
@@ -682,25 +784,27 @@ impl State {
                 );
                 self.give_up(id, say, now, out);
             }
+            // The first time rie can still give it to another agent.
             Some(Halt {
                 why,
                 cure: Cure::Later,
-            }) => {
-                let next = "10분마다 다시 해 보고, 되는 대로 이어서 하게 할게요.";
-                self.wait(id, why, next, LATER, now, out);
-            }
+            }) if known || !left => self.wait_for_outside(id, why, now, out),
             Some(Halt {
                 why,
                 cure: Cure::Afresh,
-            }) if !stuck => {
+            }) if !stuck && left => {
                 let next = "지금까지 부탁한 말을 모두 모아 새 대화에서 이어서 하게 했어요.";
-                self.rie_says(format!("{title} 일이 멈췄어요. {why} {next}"), now, out);
+                self.rie_writes(format!("{title} 일이 멈췄어요. {why} {next}"), now, out);
                 if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
                     job.session = None;
                 }
+                self.alone += 1;
                 self.go_on(id, None, now, out);
             }
-            _ => out.push(Effect::Examine { job: id, round }),
+            _ => self.news.push_back(News {
+                job: id,
+                what: Happening::Ended { round },
+            }),
         }
     }
 
@@ -716,54 +820,153 @@ impl State {
         }
     }
 
-    /// Does what the look at a job came to.
+    /// Does what the brain decided about `news`.
     fn follow(
         &mut self,
-        id: JobId,
-        finding: Result<Finding, String>,
+        news: &News,
+        decision: Result<Decision, String>,
         now: &str,
         out: &mut Vec<Effect>,
     ) {
-        let most = self.tuning.number(Knob::Carry);
+        if !self.is_current(news) {
+            return;
+        }
+        let Decision { stands, reply } = match decision {
+            Ok(decision) if decision.reply.actions.iter().all(|a| self.may(news, a)) => decision,
+            Ok(_) => return self.undecided(news, "어떻게 할지 정하지 못했어요.", now, out),
+            Err(why) => return self.undecided(news, &why, now, out),
+        };
+        let acts = reply.actions.len();
+        if acts > self.left_alone() {
+            let why = self.limit_line();
+            return self.stop_short(news, &why, now, out);
+        }
+        let stuck = reply.actions.iter().find_map(|action| match action {
+            Action::Tell { job, .. } => self.job(*job).filter(|job| job.care.stuck()),
+            _ => None,
+        });
+        if let Some(job) = stuck {
+            let why = format!(
+                "제가 {}번 이어서 하게 했는데도 나아가지 못했어요. 어떻게 할지 말해 주면 그대로 이어서 하게 할게요.",
+                job.care.idle
+            );
+            return self.stop_short(news, &why, now, out);
+        }
+
+        self.alone += acts;
+        let mut refused = None;
+        for action in reply.actions {
+            let done = match action {
+                Action::Start {
+                    agent,
+                    project,
+                    title,
+                    prompt,
+                    after,
+                } => {
+                    let order = Order {
+                        agent,
+                        project,
+                        title,
+                        prompt,
+                        after,
+                    };
+                    self.start(order, now, out)
+                }
+                Action::Tell { job, text } => {
+                    self.go_on(job, Some(text), now, out);
+                    Ok(())
+                }
+                Action::Answer { job, .. } => {
+                    if let Happening::Asked(approval) = &news.what {
+                        self.answer(job, approval.clone(), false, out);
+                    }
+                    Ok(())
+                }
+                Action::Stop { .. } | Action::Clear { .. } | Action::Forget { .. } => Ok(()),
+            };
+            refused = refused.or(done.err());
+        }
+        if refused.is_none() {
+            self.change_plan(reply.plan);
+        }
+
+        let ended = match news.what {
+            Happening::Ended { round } if self.is_checking(news.job, round) => self.job(news.job),
+            _ => None,
+        };
+        if let Some(job) = ended {
+            match job.care.halt.clone() {
+                Some(Halt {
+                    why,
+                    cure: Cure::Later,
+                }) if stands != Stand::Done => {
+                    if acts > 0 {
+                        self.rie_writes(reply.say, now, out);
+                    }
+                    return self.wait_for_outside(news.job, why, now, out);
+                }
+                halt => {
+                    let done = match stands {
+                        Stand::Done => true,
+                        Stand::GoingOn => halt.is_none(),
+                        Stand::NeedsUser => false,
+                    };
+                    self.settle(news.job, done, out);
+                }
+            }
+        }
+
+        let is_left = matches!(&news.what, Happening::Asked(id) if self.is_pending(news.job, id));
+        // Whatever the brain says, work that stands still is never passed over in silence.
+        let goes_on = self.jobs.iter().any(|j| j.goes_on() && j.asks.is_empty());
+        if stands == Stand::GoingOn && goes_on && !is_left && refused.is_none() {
+            self.rie_writes(reply.say, now, out);
+        } else {
+            self.rie_says(refused.map_or(reply.say, str::to_owned), now, out);
+        }
+    }
+
+    /// What rie may do without a word from the user. A yes to a request is not among it.
+    fn may(&self, news: &News, action: &Action) -> bool {
+        // A job the user stopped stays stopped until they say otherwise.
+        let is_free = |job: JobId| self.job(job).filter(|job| job.phase != Phase::Stopped);
+        match action {
+            Action::Start { project, after, .. } => after.is_none_or(|after| {
+                is_free(after).is_some_and(|j| j.project == *project && j.phase != Phase::Working)
+            }),
+            Action::Tell { job, .. } => is_free(*job).is_some(),
+            Action::Answer { job, allow } => {
+                !allow && *job == news.job && matches!(news.what, Happening::Asked(_))
+            }
+            Action::Stop { .. } | Action::Clear { .. } | Action::Forget { .. } => false,
+        }
+    }
+
+    /// Goes by what is known without the brain.
+    fn undecided(&mut self, news: &News, why: &str, now: &str, out: &mut Vec<Effect>) {
+        let id = news.job;
+        let left = self.left_alone() > 0;
         let Some(job) = self.job(id) else {
             return;
         };
-        let care = &job.care;
-        let how = if care.halt.is_some() {
-            "멈췄어요"
-        } else {
-            "아직 다 끝나지 않았어요"
+        let halt = match &news.what {
+            Happening::Asked(approval) => return self.speak_request(id, approval, out),
+            Happening::Ended { .. } => job.care.halt.clone(),
         };
-        let title = &job.title;
-        match finding {
-            Ok(Finding::Done) => self.complete(id, None, now, out),
-            Ok(Finding::Ask { why, need }) => {
-                let say = format!("{title} 일이 {how}. {why} {need}");
-                self.give_up(id, say, now, out);
-            }
-            Ok(Finding::GoOn { why, .. }) if care.stuck() => {
-                let say = format!(
-                    "{title} 일이 {how}. {why} 제가 {}번 이어서 하게 했는데도 나아가지 못했어요. 어떻게 할지 말해 주면 그대로 이어서 하게 할게요.",
-                    care.idle
-                );
-                self.give_up(id, say, now, out);
-            }
-            Ok(Finding::GoOn { why, .. }) if most.is_some_and(|most| care.tries >= most) => {
-                let say = format!(
-                    "{title} 일이 {how}. {why} 설정에서 정한 {}번을 모두 이어서 했어요. {AT_YOUR_WORD}",
-                    care.tries
-                );
-                self.give_up(id, say, now, out);
-            }
-            Ok(Finding::GoOn { why, next, text }) => {
-                let say = format!("{title} 일이 {how}. {why} {next}");
-                self.rie_says(say, now, out);
-                self.go_on(id, Some(text), now, out);
+        match halt {
+            Some(Halt {
+                why,
+                cure: Cure::Later,
+            }) => self.wait_for_outside(id, why, now, out),
+            Some(_) if !left => {
+                let why = self.limit_line();
+                self.stop_short(news, &why, now, out);
             }
             // What broke the job off often keeps the brain from thinking too, so rie goes on
             // without it, more slowly each time.
-            Err(_) if let Some(why) = care.halt.clone() => {
-                let (seconds, when) = match care.idle {
+            Some(Halt { why, .. }) => {
+                let (seconds, when) = match job.care.idle {
                     0 => (60, "1분"),
                     1 => (300, "5분"),
                     _ => (900, "15분"),
@@ -772,27 +975,82 @@ impl State {
                     format!("자세한 까닭은 살펴보지 못했지만, {when} 뒤에 이어서 하게 할게요.");
                 self.wait(id, why, &next, seconds, now, out);
             }
-            Err(why) => self.complete(id, Some(why), now, out),
+            // Without the brain the agent's own words have to do, told as what they are.
+            None => {
+                let (name, title) = (job.agent.name(), &job.title);
+                let report = match gist(job) {
+                    Some(gist) => format!("마지막 보고는 이래요. {gist} "),
+                    None => "따로 남긴 보고는 없어요. ".into(),
+                };
+                let say = format!(
+                    "{name}가 {title} 일을 마쳤다고 해요. {report}{why} 그래서 다 됐는지, 남은 것이 있는지는 제가 살펴보지 못했어요."
+                );
+                self.settle(id, true, out);
+                self.rie_says(say, now, out);
+            }
         }
     }
 
-    /// `doubt` is why nobody could look whether it is true.
-    fn complete(&mut self, id: JobId, doubt: Option<String>, now: &str, out: &mut Vec<Effect>) {
+    /// Ends what rie does on its own with an account of how far it came.
+    fn stop_short(&mut self, news: &News, why: &str, now: &str, out: &mut Vec<Effect>) {
+        if let Happening::Asked(approval) = &news.what {
+            return self.speak_request(news.job, approval, out);
+        }
+        let title = self.job(news.job).map_or("", |job| &job.title);
+        let progress = match &self.plan {
+            Some(plan) => {
+                let done = |step: &&PlanStep| step.status == StepStatus::Done;
+                format!(
+                    "지금까지 {}단계 가운데 {}단계를 마쳤어요. ",
+                    plan.steps.len(),
+                    plan.steps.iter().filter(done).count()
+                )
+            }
+            None => String::new(),
+        };
+        let say = format!("{title} 일에서 멈췄어요. {progress}{why}");
+        self.give_up(news.job, say, now, out);
+    }
+
+    fn limit_line(&self) -> String {
+        match self.most_alone() {
+            0 => AT_YOUR_WORD.into(),
+            most => format!("제가 스스로 이어 갈 수 있는 {most}번을 다 썼어요. 계속할까요?"),
+        }
+    }
+
+    /// Reads aloud a request whose buttons are already in the conversation.
+    fn speak_request(&self, id: JobId, approval: &ApprovalId, out: &mut Vec<Effect>) {
+        let Some(job) = self.job(id) else {
+            return;
+        };
+        let asks = |m: &&Message| matches!(&m.body, Body::Ask { job, approval: a } if *job == id && a.id == *approval);
+        let (Some(message), Some(approval)) = (
+            self.talk.iter().rev().find(asks),
+            job.asks.iter().find(|a| a.id == *approval),
+        ) else {
+            return;
+        };
+        out.push(Effect::Speak {
+            message: message.id,
+            text: ask_line(job.agent, &job.title, approval),
+        });
+    }
+
+    /// The job is over, as far as anyone knows.
+    fn settle(&mut self, id: JobId, done: bool, out: &mut Vec<Effect>) {
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
             return;
         };
+        job.care.waits = false;
+        if !done {
+            job.phase = Phase::Failed;
+            return;
+        }
         job.phase = Phase::Done;
         // A job that went well the first time has nothing to compare, and every look
         // costs a run of the brain.
-        let last = job.follow_ups().last().map(|m| m.id);
-        let (title, name) = (&job.title, job.agent.name());
-        let say = match doubt {
-            None => format!("{title} 일이 끝났어요."),
-            Some(why) => format!(
-                "{name}가 {title} 일을 마쳤다고 해요. {why} 그래서 다 됐는지는 제가 살펴보지 못했어요. 빠진 것이 있으면 말해 주세요. 이어서 하게 할게요."
-            ),
-        };
-        self.rie_says(say, now, out);
+        let last = job.corrections().last().map(|m| m.id);
         if let Some(last) = last
             && self.tuning.is_on(Knob::Learn)
             && self.reflected.insert(id, last) != Some(last)
@@ -802,10 +1060,23 @@ impl State {
     }
 
     fn give_up(&mut self, id: JobId, say: String, now: &str, out: &mut Vec<Effect>) {
-        if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
-            job.phase = Phase::Failed;
-        }
+        self.settle(id, false, out);
         self.rie_says(say, now, out);
+    }
+
+    fn wait_for_outside(&mut self, id: JobId, why: String, now: &str, out: &mut Vec<Effect>) {
+        let next = "10분마다 다시 해 보고, 되는 대로 이어서 하게 할게요.";
+        self.wait(id, why, next, LATER, now, out);
+    }
+
+    /// The wait is over. Starting blindly after a break-off is an act of its own; asking whether
+    /// something outside is back is not.
+    fn try_again(&mut self, id: JobId, now: &str, out: &mut Vec<Effect>) {
+        let halt = self.job(id).and_then(|job| job.care.halt.as_ref());
+        if halt.is_some_and(|halt| halt.cure != Cure::Later) {
+            self.alone += 1;
+        }
+        self.go_on(id, None, now, out);
     }
 
     /// Holds the job until a set time. Said once for as long as the reason stays the same.
@@ -840,10 +1111,10 @@ impl State {
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
             return;
         };
+        let looked = text.is_some();
         let text = text.unwrap_or_else(|| carry_on_line(job));
         job.phase = Phase::Working;
-        // Time that passed while nothing could be done is not a try.
-        job.care.tries += usize::from(!std::mem::take(&mut job.care.waits));
+        job.care.waits = false;
         job.care.spurred = true;
         // The same words again after a vain try are not written again.
         let again = job.care.told.is_some()
@@ -856,7 +1127,11 @@ impl State {
         if !again {
             let message = self.log_push(id, Speaker::Rie, Body::Text(text.clone()), now);
             if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
-                job.care.nudged(message);
+                if looked {
+                    job.care.nudges.push(message);
+                } else {
+                    job.care.restarts.push(message);
+                }
             }
         }
         out.extend([Effect::TellJob { job: id, text }, Effect::Save]);
@@ -875,7 +1150,7 @@ impl State {
                 "앱이 꺼지면서 {} 일이 끊겼어요. 멈춘 곳부터 이어서 하게 했어요.",
                 job.title
             );
-            self.rie_says(say, now, out);
+            self.rie_writes(say, now, out);
             self.go_on(id, None, now, out);
         }
     }
@@ -905,6 +1180,12 @@ impl State {
         }
         let message = self.talk_push(Speaker::Rie, Body::Text(text.clone()), now);
         out.extend([Effect::Speak { message, text }, Effect::Save]);
+    }
+
+    /// Only in the conversation: the work goes on and nobody has to do anything.
+    fn rie_writes(&mut self, text: String, now: &str, out: &mut Vec<Effect>) {
+        self.talk_push(Speaker::Rie, Body::Text(text), now);
+        out.push(Effect::Save);
     }
 
     fn talk_push(&mut self, from: Speaker, body: Body, now: &str) -> MessageId {
@@ -937,6 +1218,15 @@ impl State {
     }
 }
 
+/// What a new job is to be.
+struct Order {
+    agent: Agent,
+    project: PathBuf,
+    title: String,
+    prompt: String,
+    after: Option<JobId>,
+}
+
 /// How long until something outside is tried again, such as usage that ran out.
 const LATER: u64 = 600;
 
@@ -944,7 +1234,7 @@ const AT_YOUR_WORD: &str = "이어서 하라고 말해 주면 바로 하게 할�
 
 /// What a job is told when nobody could look at why it broke off.
 fn carry_on_line(job: &Job) -> String {
-    let why = job.care.halt.as_deref().unwrap_or_default();
+    let why = job.care.halt.as_ref().map_or("", |halt| &halt.why);
     let mut text = format!(
         "일이 끝나기 전에 멈췄어요. {why} 지금 상태를 먼저 확인하고, 부탁한 일이 모두 끝날 때까지 이어서 해 주세요. \
          실행되지 않은 명령이 아직 필요하면 한 번에 하나씩 다시 해 주세요. 안전 확인은 우회하지 마세요. \
@@ -959,6 +1249,34 @@ fn carry_on_line(job: &Job) -> String {
         text.push_str(&format!("\n\n마지막으로 부탁한 말:\n{last}"));
     }
     text
+}
+
+/// The first lines of the agent's last report, as far as they can be read aloud.
+fn gist(job: &Job) -> Option<String> {
+    const ENOUGH: usize = 200;
+    let mut since_told = job.log.iter().rev().take_while(|m| m.from != Speaker::Rie);
+    let report = since_told.find_map(|m| match &m.body {
+        Body::Text(text) => Some(text),
+        _ => None,
+    })?;
+    // The first paragraph that is neither a heading, a list, a table nor code.
+    let is_prose = |line: &&str| {
+        let marks = ["#", "- ", "* ", "+ ", "|", "```", ">", "---"];
+        !line.is_empty() && !marks.iter().any(|mark| line.starts_with(mark))
+    };
+    let first = report.lines().map(str::trim).find(is_prose)?;
+    let plain = first.replace(['`', '*'], "");
+    let mut gist = String::new();
+    for sentence in plain.split_inclusive(['.', '!', '?']) {
+        if gist.chars().count() + sentence.chars().count() > ENOUGH {
+            break;
+        }
+        gist.push_str(sentence);
+    }
+    if gist.trim().is_empty() {
+        gist = plain.chars().take(ENOUGH).collect::<String>() + "…";
+    }
+    Some(gist.trim().to_owned())
 }
 
 /// How rie words a request, on screen and aloud.

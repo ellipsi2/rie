@@ -30,6 +30,13 @@ impl Config {
         }
     }
 
+    /// The agents whose program is on this Mac now.
+    pub fn installed(&self) -> Vec<Agent> {
+        let mut all = Agent::ALL.to_vec();
+        all.retain(|agent| self.program(*agent).is_file());
+        all
+    }
+
     pub(crate) fn program(&self, agent: Agent) -> &Path {
         match agent {
             Agent::ClaudeCode => &self.claude,

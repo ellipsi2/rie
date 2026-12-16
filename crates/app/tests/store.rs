@@ -1,7 +1,10 @@
 //! What is kept between runs.
 
 use rie_app::Store;
-use rie_core::{Action, Agent, Choices, Input, JobId, Knob, Lesson, Phase, Pick, Reply, State};
+use rie_core::{
+    Action, Agent, Choices, Input, JobId, Knob, Lesson, Phase, Pick, Plan, PlanChange, PlanStep,
+    Reply, State, StepStatus,
+};
 
 fn busy() -> State {
     let mut state = State::default();
@@ -11,10 +14,12 @@ fn busy() -> State {
         project: "/notes-app".into(),
         title: "로그인".into(),
         prompt: "고쳐 줘.".into(),
+        after: None,
     };
     let reply = Reply {
         say: "맡겼어요.".into(),
         actions: vec![start],
+        ..Reply::default()
     };
     state.update(Input::Replied(reply), "14:02");
     state
@@ -95,6 +100,20 @@ fn what_was_picked_comes_back_and_a_file_from_before_there_were_settings_opens()
         evidence: "시험도".into(),
     };
     state.update(Input::Reflected(Some(lesson.clone())), "14:02");
+    let plan = Plan {
+        goal: "로그인 고치기".into(),
+        steps: vec![PlanStep {
+            title: "화면".into(),
+            status: StepStatus::Working,
+        }],
+    };
+    state.update(Input::Typed("계획대로 해 줘".into()), "14:02");
+    let reply = Reply {
+        say: "네.".into(),
+        plan: PlanChange::Set(plan.clone()),
+        ..Reply::default()
+    };
+    state.update(Input::Replied(reply), "14:02");
     let (store, _) = Store::open(path.clone());
     store.save(&state);
     store.flush();
@@ -103,14 +122,18 @@ fn what_was_picked_comes_back_and_a_file_from_before_there_were_settings_opens()
     assert_eq!(back.choices.voice, Some(pick("v3")));
     assert_eq!(back.tuning.get(Knob::Model), "sonnet");
     assert_eq!(back.lessons, [lesson]);
+    assert_eq!(back.plan, Some(plan));
 
     let mut file: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     file.as_object_mut().unwrap().remove("choices").unwrap();
     file.as_object_mut().unwrap().remove("tuning").unwrap();
     file.as_object_mut().unwrap().remove("lessons").unwrap();
+    file.as_object_mut().unwrap().remove("plan").unwrap();
+    file.as_object_mut().unwrap().remove("alone").unwrap();
     let job = file["jobs"][0].as_object_mut().unwrap();
     job.remove("care").unwrap();
+    job.remove("after").unwrap();
     std::fs::write(&path, file.to_string()).unwrap();
     let old = Store::open(path).1.unwrap();
     assert_eq!(old.choices, Choices::default());

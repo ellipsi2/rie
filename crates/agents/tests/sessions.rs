@@ -9,13 +9,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rie_agents::{Config, Runner};
+use rie_agents::{Config, Runner, Source};
 use rie_core::{
     Agent, AgentEvent, Approval, ApprovalId, Body, Care, Cure, Deed, Halt, Input, Job, JobId,
     Message, MessageId, Phase, Report, Speaker,
 };
 use tempfile::TempDir;
 
+/// The project as it is now.
+const NOW: Source = Source::Project { carry: true };
 const ALL: [Agent; 3] = [Agent::ClaudeCode, Agent::Codex, Agent::Antigravity];
 
 struct Office {
@@ -70,7 +72,7 @@ impl Office {
         let (title, prompt) = ("Fix 로그인".to_owned(), prompt.to_owned());
         let job = job(id, agent, project, &title, &prompt);
         self.runner()
-            .start(job.id, agent, project.into(), title, prompt, true);
+            .start(job.id, agent, project.into(), title, prompt, NOW);
         job
     }
 
@@ -210,6 +212,7 @@ fn job(id: u64, agent: Agent, project: &Path, title: &str, prompt: &str) -> Job 
         title: title.into(),
         project: project.into(),
         workdir: None,
+        after: None,
         session: None,
         phase: Phase::Working,
         asks: Vec::new(),
@@ -382,7 +385,7 @@ fn stopping_refuses_what_is_asked_and_the_job_can_go_on_later() {
         assert!(!job.workdir.as_ref().unwrap().join("x").exists());
         assert!(!office.heard_yes());
 
-        office.runner().tell(&job, "recall".into(), true);
+        office.runner().tell(&job, "recall".into(), NOW);
         let seen = office.finish(&mut job);
         assert_eq!(
             seen,
@@ -410,7 +413,7 @@ fn more_can_be_said_while_it_works() {
         let project = office.repository();
         let mut job = office.start(1, agent, &project, "ask true");
         let approval = office.until_asked(&mut job);
-        office.runner().tell(&job, "say 하나 더".into(), true);
+        office.runner().tell(&job, "say 하나 더".into(), NOW);
         office.answer(&job, &approval.id, true);
         let seen = office.finish(&mut job);
         assert_eq!(
@@ -431,7 +434,7 @@ fn a_crash_fails_the_job_and_it_can_go_on_from_there() {
         let failed = AgentEvent::Failed(format!("{}가 갑자기 꺼졌어요.", agent.name()).into());
         assert_eq!(*seen.last().unwrap(), failed);
 
-        office.runner().tell(&job, "recall".into(), true);
+        office.runner().tell(&job, "recall".into(), NOW);
         let seen = office.finish(&mut job);
         assert_eq!(
             seen[0],
@@ -454,7 +457,7 @@ fn a_job_goes_on_after_the_app_was_closed() {
         assert!(!alive(&pid), "closing the app ends the agents");
 
         let before = job.clone();
-        office.runner().tell(&job, "recall".into(), true);
+        office.runner().tell(&job, "recall".into(), NOW);
         assert_eq!(office.finish(&mut job)[0], said("pid\nrecall"));
         assert_eq!(job, before, "same session and folder");
     }
@@ -483,7 +486,7 @@ fn a_session_that_is_gone_is_said_plainly() {
         let mut job = job(1, agent, &project, "", "");
         job.workdir = Some(project.clone());
         job.session = Some("never-was".into());
-        office.runner().tell(&job, "say x".into(), true);
+        office.runner().tell(&job, "say x".into(), NOW);
         let seen = office.finish(&mut job);
         let [AgentEvent::Failed(halt)] = &seen[..] else {
             panic!("{seen:?}")
@@ -494,7 +497,7 @@ fn a_session_that_is_gone_is_said_plainly() {
         // The next word starts a new session with all the job was told.
         job.session = None;
         job.log[0].body = Body::Text("say 처음".into());
-        office.runner().tell(&job, "say 다시".into(), true);
+        office.runner().tell(&job, "say 다시".into(), NOW);
         let seen = office.finish(&mut job);
         assert_eq!(seen, [said("처음"), said("다시"), AgentEvent::Finished]);
     }
@@ -519,7 +522,7 @@ fn being_signed_out_is_said_plainly() {
 
         // Signed in again, it goes on when it is told to, without starting the app again.
         fs::remove_file(office.path("signed-out")).unwrap();
-        office.runner().tell(&job, "say 이어서".into(), true);
+        office.runner().tell(&job, "say 이어서".into(), NOW);
         assert!(
             office
                 .finish(&mut job)
@@ -544,7 +547,7 @@ fn commands_left_unchecked_by_auto_mode_stop_the_turn_and_not_the_session() {
 
     office
         .runner()
-        .tell(&job, "pid\nsay 4단계도 마쳤습니다.".into(), true);
+        .tell(&job, "pid\nsay 4단계도 마쳤습니다.".into(), NOW);
     let seen = office.finish(&mut job);
     let after = [
         pid.clone(),
@@ -684,7 +687,7 @@ fn a_job_without_a_folder_yet_starts_over_with_all_it_was_told() {
         ..job.log[0].clone()
     };
     job.log.push(more);
-    office.runner().tell(&job, "say 다시".into(), true);
+    office.runner().tell(&job, "say 다시".into(), NOW);
     let seen = office.finish(&mut job);
     assert_eq!(seen, [said("처음"), said("다시"), AgentEvent::Finished]);
     assert!(job.workdir.is_some() && job.session.is_some());
@@ -696,9 +699,9 @@ fn nothing_keeps_the_caller_waiting() {
     let project = office.repository();
     let begun = Instant::now();
     let job = office.start(1, Agent::Codex, &project, "stubborn");
-    office.runner().tell(&job, "say x".into(), true);
+    office.runner().tell(&job, "say x".into(), NOW);
     office.runner().stop(job.id);
-    office.runner().tell(&job, "stubborn".into(), true);
+    office.runner().tell(&job, "stubborn".into(), NOW);
     office.runner().forget(job);
     assert!(begun.elapsed() < Duration::from_millis(100));
     let begun = Instant::now();
@@ -732,7 +735,8 @@ fn a_job_starts_with_what_is_not_committed_yet_unless_it_is_left_behind() {
         let (title, prompt) = ("Fix".to_owned(), "say x".to_owned());
         let mut job = job(1, Agent::Codex, &project, &title, &prompt);
         let runner = office.runner();
-        runner.start(job.id, job.agent, project.clone(), title, prompt, carry);
+        let source = Source::Project { carry };
+        runner.start(job.id, job.agent, project.clone(), title, prompt, source);
         office.finish(&mut job);
         let there = job.workdir.clone().unwrap();
 
@@ -749,4 +753,73 @@ fn a_job_starts_with_what_is_not_committed_yet_unless_it_is_left_behind() {
         assert_eq!(read("secret"), None, "ignored files stay");
         assert_eq!(git(&project, &["status", "--porcelain"]), before);
     }
+}
+
+#[test]
+fn a_job_that_takes_over_begins_with_all_that_is_in_the_folder_of_the_other() {
+    for inside in ["", "app"] {
+        let office = Office::new();
+        let top = office.repository();
+        fs::create_dir(top.join("app")).unwrap();
+        fs::write(top.join("app/b.txt"), "b\n").unwrap();
+        git(&top, &["add", "."]);
+        git(&top, &["commit", "--quiet", "-m", "app"]);
+        let project = top.join(inside);
+        let commit = "run git add . && git commit -q -m step";
+        let prompt = format!("write kept.txt 1\n{commit}\nwrite kept.txt 2\nwrite new.txt 3");
+        let mut first = office.start(1, Agent::Codex, &project, &prompt);
+        office.finish(&mut first);
+        let base = first.workdir.clone().unwrap();
+        let step = git(&base, &["rev-parse", "HEAD"]);
+        assert_ne!(step, git(&top, &["rev-parse", "HEAD"]));
+        let before = git(&base, &["status", "--porcelain"]);
+        // The project went on in the meantime, which is nothing the next job knows of.
+        fs::write(top.join("a.txt"), "later\n").unwrap();
+
+        let (title, prompt) = ("Next".to_owned(), "write more.txt 4".to_owned());
+        let mut next = job(2, Agent::ClaudeCode, &project, &title, &prompt);
+        let source = Source::Folder(base.clone());
+        let (id, agent) = (next.id, next.agent);
+        let runner = office.runner();
+        runner.start(id, agent, project.clone(), title, prompt, source);
+        assert_eq!(office.finish(&mut next).last(), Some(&AgentEvent::Finished));
+        let there = next.workdir.clone().unwrap();
+        assert!(there != base && there.ends_with(inside));
+        assert_eq!(git(&there, &["rev-parse", "HEAD"]), step);
+        let read = |name: &str| fs::read_to_string(there.join(name)).unwrap();
+        assert_eq!(
+            (read("kept.txt"), read("new.txt")),
+            ("2\n".into(), "3\n".into())
+        );
+        let its_top = PathBuf::from(git(&there, &["rev-parse", "--show-toplevel"]));
+        assert_eq!(fs::read_to_string(its_top.join("a.txt")).unwrap(), "old\n");
+        // Each goes its own way from here.
+        assert!(!base.join("more.txt").exists());
+        assert_eq!(git(&base, &["status", "--porcelain"]), before);
+        assert_eq!(git(&top, &["worktree", "list"]).lines().count(), 3);
+    }
+}
+
+#[test]
+fn a_job_never_takes_over_from_a_folder_that_is_gone() {
+    let office = Office::new();
+    let project = office.repository();
+    let (title, prompt) = ("Next".to_owned(), "say x".to_owned());
+    let mut next = job(2, Agent::Codex, &project, &title, &prompt);
+    let source = Source::Folder(office.path("gone"));
+    let runner = office.runner();
+    runner.start(next.id, next.agent, project, title, prompt, source);
+    let seen = office.finish(&mut next);
+    let why = Halt::new(Cure::User, "이어받을 작업 폴더가 없어졌어요.");
+    assert_eq!(seen, [AgentEvent::Failed(why)]);
+    assert_eq!((next.workdir, office.heard()), (None, String::new()));
+}
+
+#[test]
+fn only_a_tool_whose_program_is_there_counts_as_installed() {
+    let office = Office::new();
+    assert_eq!(office.runner().installed(), ALL);
+    fs::remove_file(office.path("codex")).unwrap();
+    let left = [Agent::ClaudeCode, Agent::Antigravity];
+    assert_eq!(office.runner().installed(), left);
 }

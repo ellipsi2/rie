@@ -2,13 +2,14 @@
 
 use std::path::PathBuf;
 
-use rie_core::{Action, Agent, Reply};
+use rie_core::{Action, Agent, Decision, PlanChange, Reply, Stand, StepStatus};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::prompt::Scene;
 
-pub(crate) fn schema() -> Value {
+/// With `for_news` nobody spoke, so a yes cannot even be worded.
+pub(crate) fn schema(for_news: bool) -> Value {
     let action = |name: &str, fields: Value| {
         let mut properties = fields;
         properties["do"] = json!({"type": "string", "enum": [name]});
@@ -25,38 +26,75 @@ pub(crate) fn schema() -> Value {
         })
     };
     let (text, job) = (json!({"type": "string"}), json!({"type": "integer"}));
-    json!({
-        "type": "object",
-        "properties": {
-            "say": text,
-            "actions": {"type": "array", "items": {"anyOf": [
-                action("start", json!({
-                    "agent": {"type": "string", "enum": Agent::ALL},
-                    "project": text,
-                    "title": text,
-                    "prompt": text,
-                })),
-                action("tell", json!({"job": job, "text": text})),
-                action("answer", json!({"job": job, "allow": {"type": "boolean"}})),
-                action("stop", json!({"job": job})),
-                action("clear", json!({"job": job})),
-                action("forget", json!({"lesson": job})),
-            ]}},
-        },
-        "required": ["say", "actions"],
-        "additionalProperties": false,
-    })
+    let allow = if for_news {
+        json!({"type": "boolean", "enum": [false]})
+    } else {
+        json!({"type": "boolean"})
+    };
+    let mut actions = vec![
+        action(
+            "start",
+            json!({
+                "agent": {"type": "string", "enum": Agent::ALL},
+                "project": text,
+                "title": text,
+                "prompt": text,
+                "after": {"anyOf": [{"type": "null"}, job]},
+            }),
+        ),
+        action("tell", json!({"job": job, "text": text})),
+        action("answer", json!({"job": job, "allow": allow})),
+    ];
+    if !for_news {
+        actions.extend([
+            action("stop", json!({"job": job})),
+            action("clear", json!({"job": job})),
+            action("forget", json!({"lesson": job})),
+        ]);
+    }
+    let object = |properties: Value, required: &[&str]| {
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        })
+    };
+    let step = object(
+        json!({"title": text, "status": {"type": "string", "enum": StepStatus::ALL}}),
+        &["title", "status"],
+    );
+    let plan = object(
+        json!({"goal": text, "steps": {"type": "array", "items": step}}),
+        &["goal", "steps"],
+    );
+    let mut properties = json!({
+        "say": text,
+        "plan": {"anyOf": [
+            {"type": "string", "enum": ["keep", "clear"]},
+            object(json!({"set": plan}), &["set"]),
+        ]},
+        "actions": {"type": "array", "items": {"anyOf": actions}},
+    });
+    if !for_news {
+        return object(properties, &["say", "plan", "actions"]);
+    }
+    properties["stands"] = json!({"type": "string", "enum": Stand::ALL});
+    object(properties, &["say", "plan", "actions", "stands"])
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    say: String,
+    #[serde(default)]
+    plan: PlanChange,
+    #[serde(default)]
+    actions: Vec<Value>,
 }
 
 /// `None` when there is nothing in it to say. An action that cannot be meant turns the whole
 /// reply into a question, as its words describe something that will not happen.
 pub(crate) fn check(answer: Value, scene: &Scene, folders: &[PathBuf]) -> Option<Reply> {
-    #[derive(Deserialize)]
-    struct Answer {
-        say: String,
-        #[serde(default)]
-        actions: Vec<Value>,
-    }
     let answer: Answer = serde_json::from_value(answer).ok()?;
     if answer.say.trim().is_empty() {
         return None;
@@ -76,11 +114,47 @@ pub(crate) fn check(answer: Value, scene: &Scene, folders: &[PathBuf]) -> Option
     Some(match actions {
         Ok(actions) => Reply {
             say: answer.say,
+            plan: answer.plan,
             actions,
         },
         Err(question) => Reply {
             say: question.into(),
-            actions: Vec::new(),
+            ..Reply::default()
+        },
+    })
+}
+
+/// As [`check`], but with nobody there to answer a question: an action that cannot be meant
+/// spoils the whole decision.
+pub(crate) fn check_decision(
+    answer: Value,
+    scene: &Scene,
+    folders: &[PathBuf],
+) -> Option<Decision> {
+    let stands: Stand = serde_json::from_value(answer.get("stands")?.clone()).ok()?;
+    let answer: Answer = serde_json::from_value(answer).ok()?;
+    if answer.say.trim().is_empty() {
+        return None;
+    }
+    let mut actions = Vec::new();
+    for action in answer.actions {
+        let action = fits(action, scene, folders).ok()?;
+        let is_possible = match &action {
+            Action::Start { .. } | Action::Tell { .. } => true,
+            Action::Answer { allow, .. } => !allow,
+            Action::Stop { .. } | Action::Clear { .. } | Action::Forget { .. } => false,
+        };
+        if !is_possible {
+            return None;
+        }
+        actions.push(action);
+    }
+    Some(Decision {
+        stands,
+        reply: Reply {
+            say: answer.say,
+            plan: answer.plan,
+            actions,
         },
     })
 }
@@ -96,11 +170,18 @@ fn fits(action: Value, scene: &Scene, folders: &[PathBuf]) -> Result<Action, &'s
         serde_json::from_value(action).map_err(|_| "잘 알아듣지 못했어요. 무엇을 할까요?")?;
     match &action {
         Action::Start {
+            agent,
             project,
             title,
             prompt,
-            ..
+            after,
         } => {
+            if !scene.has(*agent) {
+                return Err("그 에이전트는 이 맥에 없어요. 누구에게 맡길까요?");
+            }
+            if after.is_some_and(|after| !scene.knows(after)) {
+                return Err("어느 일을 이어서 할까요?");
+            }
             if !folders.contains(project) {
                 return Err("어느 프로젝트에서 할까요?");
             }

@@ -157,6 +157,8 @@ pub struct Job {
     /// The agent's own session id, needed to continue it later.
     pub session: Option<String>,
     pub phase: Phase,
+    #[serde(default)]
+    pub after: Option<Base>,
     /// How rie drives the job on by itself.
     #[serde(default)]
     pub care: Care,
@@ -168,6 +170,14 @@ pub struct Job {
     pub doing: Vec<Step>,
 }
 
+/// The ended job that a new one takes over from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Base {
+    pub job: JobId,
+    /// Where it worked. The new job begins from all that is in there, committed or not.
+    pub folder: PathBuf,
+}
+
 /// What rie did to bring one job to its end without being asked.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -175,11 +185,9 @@ pub struct Care {
     /// Counts the ends of turns, so that what belongs to an older one is known as late.
     pub(crate) round: u64,
     /// Why the last turn broke off; `None` when the agent ended it in order.
-    pub halt: Option<String>,
+    pub halt: Option<Halt>,
     /// Whether the job stands still until a set time.
     pub waits: bool,
-    /// How often rie sent it on since the user last had something said to it.
-    pub tries: usize,
     /// Whether rie, not the user, set off this turn.
     pub(crate) spurred: bool,
     /// How many turns in a row rie brought about in which nothing worked.
@@ -188,24 +196,28 @@ pub struct Care {
     pub(crate) moved: bool,
     /// The reason for waiting the user was already told.
     pub(crate) told: Option<String>,
-    /// What rie said to the job on its own. Everything else it said was for the user.
-    nudges: Vec<MessageId>,
+    /// What rie said to the job after looking at its work.
+    pub(crate) nudges: Vec<MessageId>,
+    /// The set words that only started the job again, when nobody looked at its work.
+    pub(crate) restarts: Vec<MessageId>,
 }
 
 impl Care {
-    /// Turns without a step that worked, after which going on is no longer left to rie.
+    /// Turns without a step that worked, after which the same agent is not sent on again.
     const IDLE: usize = 3;
 
     pub fn stuck(&self) -> bool {
         self.idle >= Self::IDLE
     }
 
-    pub(crate) fn nudged(&mut self, message: MessageId) {
-        self.nudges.push(message);
+    /// Whether rie said this on its own. Everything else it said was for the user.
+    pub fn is_nudge(&self, message: MessageId) -> bool {
+        self.nudges.contains(&message) || self.is_restart(message)
     }
 
-    pub fn is_nudge(&self, message: MessageId) -> bool {
-        self.nudges.contains(&message)
+    /// Whether these are the set words that only started the job again.
+    pub fn is_restart(&self, message: MessageId) -> bool {
+        self.restarts.contains(&message)
     }
 
     /// The user spoke to the job, so rie's own count begins again.
@@ -213,20 +225,21 @@ impl Care {
         *self = Self {
             round: self.round,
             nudges: std::mem::take(&mut self.nudges),
+            restarts: std::mem::take(&mut self.restarts),
             ..Self::default()
         };
     }
 }
 
 /// Why a turn broke off and what helps against it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Halt {
     /// One plain sentence for the user.
     pub why: String,
     pub cure: Cure,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cure {
     /// Find out from the job's record what was in the way, and go on.
     Look,
@@ -254,25 +267,46 @@ impl<T: Into<String>> From<T> for Halt {
     }
 }
 
-/// What the brain found when it looked at a job whose turn ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Finding {
-    /// All that was asked for is done.
+/// The goal rie is working towards and the steps it divided it into.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub goal: String,
+    pub steps: Vec<PlanStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub title: String,
+    pub status: StepStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Waiting,
+    Working,
     Done,
-    GoOn {
-        /// What is missing or was in the way.
-        why: String,
-        /// What happens now, worded as done.
-        next: String,
-        /// What the agent is told.
-        text: String,
-    },
-    /// Only the user can settle it.
-    Ask {
-        why: String,
-        /// What the user has to decide or do.
-        need: String,
-    },
+    Failed,
+}
+
+impl StepStatus {
+    pub const ALL: [StepStatus; 4] = [
+        StepStatus::Waiting,
+        StepStatus::Working,
+        StepStatus::Done,
+        StepStatus::Failed,
+    ];
+}
+
+/// What one reply does to the plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanChange {
+    #[default]
+    Keep,
+    Clear,
+    /// The whole plan as it is from now on.
+    Set(Plan),
 }
 
 fn name_of(project: &Path) -> String {
@@ -336,9 +370,13 @@ impl Job {
             .filter(|m| m.from == Speaker::Rie && !self.care.is_nudge(m.id))
     }
 
-    /// What the job was told for the user after its first request, oldest first.
-    pub fn follow_ups(&self) -> impl Iterator<Item = &Message> {
-        self.told().skip(1)
+    /// What had to be said to the job after its first request, by the user or by rie after
+    /// looking at the work, oldest first.
+    pub fn corrections(&self) -> impl Iterator<Item = &Message> {
+        self.log
+            .iter()
+            .filter(|m| m.from == Speaker::Rie && !self.care.is_restart(m.id))
+            .skip(1)
     }
 
     /// The words for a working agent between two steps.
@@ -479,6 +517,22 @@ pub struct Turn {
     pub could_answer: Vec<(JobId, ApprovalId)>,
 }
 
+/// Something that happened in a job and that rie decides about without being asked. It is not a
+/// [`Turn`]: nobody spoke, so nothing in it can ever allow a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct News {
+    pub job: JobId,
+    pub what: Happening,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Happening {
+    /// The agent's turn with this number ended, in order or not.
+    Ended { round: u64 },
+    /// A tool handed this request to a person.
+    Asked(ApprovalId),
+}
+
 /// The reply being read aloud and how many of its words have been spoken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Speaking {
@@ -513,7 +567,31 @@ pub enum AgentEvent {
 pub struct Reply {
     pub say: String,
     #[serde(default)]
+    pub plan: PlanChange,
+    #[serde(default)]
     pub actions: Vec<Action>,
+}
+
+/// What the brain decided about one piece of [`News`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub stands: Stand,
+    pub reply: Reply,
+}
+
+/// How the goal the news belongs to stands after the decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stand {
+    /// An agent works on it, so the user is not disturbed.
+    GoingOn,
+    Done,
+    /// Only the user can settle what comes next.
+    NeedsUser,
+}
+
+impl Stand {
+    pub const ALL: [Stand; 3] = [Stand::GoingOn, Stand::Done, Stand::NeedsUser];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +602,9 @@ pub enum Action {
         project: PathBuf,
         title: String,
         prompt: String,
+        /// The ended job to take over from, with what is not committed in its folder.
+        #[serde(default)]
+        after: Option<JobId>,
     },
     Tell {
         job: JobId,
@@ -556,6 +637,11 @@ pub struct State {
     /// Oldest first.
     #[serde(default)]
     pub lessons: Vec<Lesson>,
+    #[serde(default)]
+    pub plan: Option<Plan>,
+    /// How often rie acted on its own since the user last said something.
+    #[serde(default)]
+    pub(crate) alone: usize,
     #[serde(skip)]
     pub microphones: Microphones,
     #[serde(skip)]
@@ -581,6 +667,12 @@ pub struct State {
     /// Turns waiting for the brain. The first one is being thought about.
     #[serde(skip)]
     pub turns: std::collections::VecDeque<Turn>,
+    /// What rie has yet to decide about by itself. It waits until every turn is answered.
+    #[serde(skip)]
+    pub(crate) news: std::collections::VecDeque<News>,
+    /// The number of the run that thinks about the first of the `news`.
+    #[serde(skip)]
+    pub(crate) weighing: Option<u64>,
     /// Why the last reply stayed silent, if it did.
     #[serde(skip)]
     pub(crate) speech_trouble: Option<String>,
@@ -628,7 +720,17 @@ impl State {
 
     /// Whether rie brings jobs to their end by itself.
     pub fn carries(&self) -> bool {
-        self.tuning.get(crate::Knob::Carry) != "off"
+        self.most_alone() > 0
+    }
+
+    /// How often rie may still act on its own before it has to ask the user.
+    pub fn left_alone(&self) -> usize {
+        self.most_alone().saturating_sub(self.alone)
+    }
+
+    pub(crate) fn most_alone(&self) -> usize {
+        // "off" is no number, and must not read as no limit.
+        self.tuning.number(crate::Knob::Autonomy).unwrap_or(0)
     }
 }
 

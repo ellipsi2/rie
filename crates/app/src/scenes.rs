@@ -1,8 +1,8 @@
 //! Still moments of the window for headless pictures, each reached the way the app would.
 
 use rie_core::{
-    Action, Agent, AgentEvent, Approval, ApprovalId, Cure, Deed, FileChange, Finding, Halt, Input,
-    JobId, Knob, Microphones, Pick, Reply, Room, Speaking, State, Voice, Work,
+    Action, Agent, AgentEvent, Approval, ApprovalId, Cure, Decision, Deed, Effect, FileChange,
+    Halt, Input, JobId, Knob, Microphones, Pick, Reply, Room, Speaking, Stand, State, Voice, Work,
 };
 
 use crate::Ui;
@@ -106,8 +106,15 @@ pub const SCENES: &[Scene] = &[
         ui.show(then(past(), |s| {
             let login = s.job(LOGIN);
             s.at("14:13", Input::Agent(login, AgentEvent::Finished));
-            s.found("14:13", login, Finding::Done);
+            s.decided("14:13", done());
             s.at("14:13", Input::Open(Room::Job(login)));
+        }))
+    }),
+    ("briefed", |ui| {
+        ui.show(then(past(), |s| {
+            let login = s.job(LOGIN);
+            s.at("14:13", Input::Agent(login, AgentEvent::Finished));
+            s.decided("14:13", done());
         }))
     }),
     ("checking", |ui| {
@@ -203,7 +210,7 @@ pub const SCENES: &[Scene] = &[
         ui.show(then(past(), |s| {
             let login = s.job(LOGIN);
             s.at("14:11", Input::Agent(login, AgentEvent::Finished));
-            s.found("14:11", login, Finding::Done);
+            s.decided("14:11", done());
             let more = Action::Tell {
                 job: login,
                 text: "로그아웃도 봐 줘.".into(),
@@ -212,6 +219,7 @@ pub const SCENES: &[Scene] = &[
             let reply = Reply {
                 say: "더 맡겼어요.".into(),
                 actions: vec![more],
+                ..Reply::default()
             };
             s.at("14:11", Input::Replied(reply));
             s.at("14:11", Input::Open(Room::Job(login)));
@@ -227,25 +235,26 @@ pub fn noon() -> String {
     "14:13".into()
 }
 
-struct Story(State);
+struct Story {
+    state: State,
+    /// The number of the last run that was to decide something.
+    run: u64,
+}
 
 impl Story {
     fn at(&mut self, now: &str, input: Input) {
-        self.0.update(input, now);
+        for effect in self.state.update(input, now) {
+            if let Effect::Weigh { run, .. } = effect {
+                self.run = run;
+            }
+        }
     }
 
-    /// What came of looking at the first turn of `job`.
-    fn found(&mut self, now: &str, job: JobId, finding: Finding) {
-        let finding = Ok(finding);
-        let round = 1;
-        self.at(
-            now,
-            Input::Examined {
-                job,
-                round,
-                finding,
-            },
-        );
+    /// What rie decided about the last thing that happened.
+    fn decided(&mut self, now: &str, decision: Decision) {
+        let run = self.run;
+        let decision = Ok(decision);
+        self.at(now, Input::Weighed { run, decision });
     }
 
     fn settings(&mut self) {
@@ -256,7 +265,7 @@ impl Story {
     fn say(&mut self, now: &str, say: &str) {
         let reply = Reply {
             say: say.into(),
-            actions: Vec::new(),
+            ..Reply::default()
         };
         self.at(now, Input::Replied(reply));
     }
@@ -276,6 +285,7 @@ impl Story {
             project: format!("/Users/me/{project}").into(),
             title: title.into(),
             prompt: prompt.into(),
+            after: None,
         };
         let reply = Reply {
             say: format!("{}에 맡겼어요.", agent.name()),
@@ -285,12 +295,13 @@ impl Story {
             } else {
                 vec![start]
             },
+            ..Reply::default()
         };
         self.at(now, Input::Replied(reply));
     }
 
     fn job(&self, title: &str) -> JobId {
-        let found = self.0.jobs.iter().find(|j| j.title == title);
+        let found = self.state.jobs.iter().find(|j| j.title == title);
         found.expect("the story has this job").id
     }
 
@@ -300,7 +311,7 @@ impl Story {
     }
 
     fn speak(&mut self, words: usize) {
-        let message = self.0.talk.last().expect("someone said something").id;
+        let message = self.state.talk.last().expect("someone said something").id;
         self.at("14:11", Input::Spoken(Speaking { message, words }));
         self.at("14:11", Input::VoiceLoudness(220));
     }
@@ -312,9 +323,9 @@ pub fn began(id: &str, deed: Deed, what: &str) -> AgentEvent {
 }
 
 fn then(state: State, more: impl FnOnce(&mut Story)) -> State {
-    let mut story = Story(state);
+    let mut story = Story { state, run: 0 };
     more(&mut story);
-    story.0
+    story.state
 }
 
 /// What has happened when the story begins: three jobs are running.
@@ -363,6 +374,17 @@ pub fn past() -> State {
         );
         s.said("14:10", LOGIN, "테스트 24개를 통과했어요.");
     })
+}
+
+pub fn done() -> Decision {
+    let say = "로그인 화면 고치기를 마쳤어요. 빈 비밀번호로는 이제 들어갈 수 없어요. 진짜 서버에서는 확인하지 못했어요. 커밋할지 정해 주세요.";
+    Decision {
+        stands: Stand::Done,
+        reply: Reply {
+            say: say.into(),
+            ..Reply::default()
+        },
+    }
 }
 
 pub fn microphones() -> Microphones {
@@ -429,13 +451,14 @@ fn sent_on() -> State {
         let login = s.job(LOGIN);
         let why = "자동 모드가 명령 몇 개의 안전을 확인하지 못해서 그 명령이 실행되지 않았어요.";
         s.at("14:12", Input::Agent(login, AgentEvent::Failed(why.into())));
-        let finding = Finding::GoOn {
-            why: "자동 모드가 안전을 확인하지 못한 명령이 있었고, 로그아웃 화면이 남았어요.".into(),
-            next: "막힌 명령을 하나씩 다시 해 보고 로그아웃 화면까지 이어서 하게 했어요.".into(),
-            text: "실행되지 않은 명령을 한 번에 하나씩 다시 해 주세요. 그다음 로그아웃 화면까지 마쳐 주세요."
-                .into(),
+        let text = "실행되지 않은 명령을 한 번에 하나씩 다시 해 주세요. 그다음 로그아웃 화면까지 마쳐 주세요.";
+        let reply = Reply {
+            say: "자동 모드가 안전을 확인하지 못한 명령이 있었고, 로그아웃 화면이 남았어요. 막힌 명령을 하나씩 다시 해 보고 로그아웃 화면까지 이어서 하게 했어요.".into(),
+            actions: vec![Action::Tell { job: login, text: text.into() }],
+            ..Reply::default()
         };
-        s.found("14:12", login, finding);
+        let stands = Stand::GoingOn;
+        s.decided("14:12", Decision { stands, reply });
     })
 }
 

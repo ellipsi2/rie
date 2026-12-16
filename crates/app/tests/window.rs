@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use rie_app::{Hands, SCENES, Ui, app};
 use rie_core::{
-    AgentEvent, Approval, ApprovalId, Body, Deed, Effect, Finding, Input, Job, JobId, Knob, Mic,
-    Phase, Pick, Reply, Room, Speaker, State, Voices, Work,
+    AgentEvent, Approval, ApprovalId, Body, Decision, Deed, Effect, Input, Job, JobId, Knob, Mic,
+    Phase, Pick, Reply, Room, Speaker, Stand, State, Voices, Work,
 };
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 
@@ -423,7 +423,9 @@ fn a_new_job_grows_into_the_list() {
             project: "/p".into(),
             title: "새 일".into(),
             prompt: "해 줘.".into(),
+            after: None,
         }],
+        ..Reply::default()
     };
     let codex = |w: &Window| w.rect(&format!("open-{}", w.job("결제 오류 찾기").0))[1];
     let before = codex(&w);
@@ -453,7 +455,7 @@ fn a_conversation_opens_at_its_end_and_stays_there() {
     w.happens(Input::Typed("하나 더.".into()));
     w.happens(Input::Replied(Reply {
         say: "네.".into(),
-        actions: Vec::new(),
+        ..Reply::default()
     }));
     assert!((end(&w) - bottom).abs() < 0.5, "{}", end(&w));
 }
@@ -640,12 +642,20 @@ fn a_working_job_shows_what_it_does_and_for_how_long() {
     w.happens(Input::Agent(job, AgentEvent::Finished));
     assert!(!shown(&w, "생각하는 중") && shown(&w, "bun test"));
     assert!(shown(&w, Job::CHECKING));
-    let found = |finding| Input::Examined {
-        job,
-        round: 1,
-        finding,
-    };
-    w.happens(found(Ok(Finding::Done)));
+    let run = w.done().into_iter().find_map(|effect| match effect {
+        Effect::Weigh { run, .. } => Some(run),
+        _ => None,
+    });
+    w.happens(Input::Weighed {
+        run: run.unwrap(),
+        decision: Ok(Decision {
+            stands: Stand::Done,
+            reply: Reply {
+                say: "고쳤어요.".into(),
+                ..Reply::default()
+            },
+        }),
+    });
     assert!(!shown(&w, Job::CHECKING));
     assert_eq!(w.state().jobs[0].phase, Phase::Done);
 }

@@ -38,7 +38,7 @@ ael.Component("voice") {
 ael.Component("brain") {
     title = "Brain"
     parent = ref.component("app")
-    statement = "Understands what the user said and answers with words and actions; it carries out nothing itself. Looks at a finished job that had to be told more for one lesson about wording the next job in that project."
+    statement = "Leads the work towards what the user said: divides a goal into jobs, keeps the plan, and answers with words and actions; it carries out nothing itself. Decides without being asked when a job's turn ends or a job asks for something, and can read and search in the project folders and the jobs' worktrees to check a result, but change nothing. Looks at a finished job that the user or rie had to correct for one lesson about wording the next job in that project."
     uses = [
         ael.Use(ref.component("claude_code")) { purpose = "Reasoning runs in the Claude Code signed in on this Mac." }
         ael.Use(ref.component("rules")) { purpose = "Reads the moment and reports the reply." }
@@ -179,9 +179,27 @@ ael.Decision("user_clears_jobs") {
     governs = [ref.component("screen")]
 }
 
+ael.Decision("brings_jobs_to_their_end") {
+    title = "rie brings a goal to its end by itself"
+    statement = "rie keeps a plan of the user's goal. When an agent's turn ends or an agent asks for something, one brain run checks the result, corrects the job, starts the next step or settles a question of technique without being asked. While work goes on it only writes what it did; it speaks when the goal is reached, when only the user can settle something, or when it has to stop. What has to come back from outside goes to another agent or is tried again every ten minutes. Three turns in a row in which nothing worked, or the number of acts set in the settings, end in a question. Anything the user says starts the count again."
+    rationale = "The user asked for it on 2026-12-16, after a job had stopped twice and waited for their word, and on 2026-12-17 handed over a plan that makes rie lead the work, with a limit of 10. The assistant picked the ten minutes and the three turns."
+    rejected_alternatives = {
+        only_after_errors = "The job that led to this said in its last report that it was not done; without the error it would have been announced as finished."
+        another_permission_mode = "Getting past an unchecked command by dropping the check would break the rule that risky work needs consent."
+    }
+    governs = [ref.component("brain"), ref.component("rules"), ref.component("agents")]
+}
+
+ael.Decision("next_job_takes_over_the_folder") {
+    title = "A job can take over from another"
+    statement = "A job that builds on an ended job of the same project begins in a new worktree at that job's last commit, with its uncommitted changes and new files. Independent jobs begin from the project."
+    rationale = "The plan the user handed over on 2026-12-17 asks for it; without it the next agent sees nothing of what the one before did."
+    governs = [ref.component("agents"), ref.component("rules"), ref.component("brain")]
+}
+
 ael.Decision("learns_from_corrections") {
     title = "rie learns from corrected jobs"
-    statement = "When a job ends after the user had to say more to it, one extra brain run looks for at most one lesson. A lesson must quote the follow-up it rests on, is offered only for jobs in the same project, is written in the conversation, and can be forgotten by asking or turned off in the settings."
+    statement = "When a job ends after the user or rie had to correct it, one extra brain run looks for at most one lesson. A lesson must quote the correction it rests on, is offered only for jobs in the same project, is written in the conversation, and can be forgotten by asking or turned off in the settings."
     rationale = "The user asked on 2026-12-16 to apply github.com/google-research/harness2 to rie without naming a part. This is its harnessing-level recursion; the assistant picked the part and the starting value, on."
     rejected_alternatives = {
         propose_probe_compose = "Its task-level recursion runs each task at least four times, and every run here is paid work in a real project."
@@ -209,6 +227,6 @@ ael.Invariant("mic_only_while_held") {
 ael.Invariant("risky_work_needs_consent") {
     title = "Risky work needs consent"
     category = "safety"
-    statement = "A request that a tool's safety mode hands to a person never proceeds without the user's yes."
-    scope = [ref.component("agents")]
+    statement = "A request that a tool's safety mode hands to a person never proceeds without the user's yes. On its own rie can only refuse it."
+    scope = [ref.component("agents"), ref.component("rules"), ref.component("brain")]
 }

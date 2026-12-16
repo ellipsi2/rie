@@ -13,3 +13,4 @@ mod worker;
 
 pub use config::Config;
 pub use runner::Runner;
+pub use worker::Source;

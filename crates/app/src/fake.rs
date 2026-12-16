@@ -6,8 +6,8 @@ use std::thread;
 use std::time::Duration;
 
 use rie_core::{
-    Action, Agent, AgentEvent, Deed, Effect, Finding, Input, JobId, MessageId, Reply, Report,
-    Speaking, State, Turn,
+    Action, Agent, AgentEvent, Decision, Deed, Effect, Happening, Input, JobId, MessageId, News,
+    Reply, Report, Speaking, Stand, State, Turn,
 };
 
 use crate::hands::Hands;
@@ -118,6 +118,7 @@ impl FakeHands {
                 }
                 .into(),
                 actions: vec![Action::Answer { job: *job, allow }],
+                ..Reply::default()
             }
         } else if let Some(agent) = named(said) {
             let story = said == ORDER;
@@ -139,15 +140,32 @@ impl FakeHands {
                         said
                     }
                     .into(),
+                    after: None,
                 }],
+                ..Reply::default()
             }
         } else {
             Reply {
                 say: "블로그 글꼴과 결제 오류, 주문 목록 화면을 하고 있어요.".into(),
-                actions: Vec::new(),
+                ..Reply::default()
             }
         };
         self.later(500, Input::Replied(reply));
+    }
+
+    /// Every job is complete when its turn ends, and every request is left to the user.
+    fn weigh(&self, run: u64, news: &News) {
+        let decision = Ok(match news.what {
+            Happening::Ended { .. } => scenes::done(),
+            Happening::Asked(_) => Decision {
+                stands: Stand::NeedsUser,
+                reply: Reply {
+                    say: "원격 저장소의 login-fix를 덮어쓰려고 해요. 허락할까요?".into(),
+                    ..Reply::default()
+                },
+            },
+        });
+        self.later(600, Input::Weighed { run, decision });
     }
 
     /// The job gets going, and a moment later the login job needs an answer.
@@ -244,14 +262,7 @@ impl Hands for FakeHands {
             Effect::WatchMicrophones(false) => {}
             Effect::ListVoices => self.later(600, Input::Voices(scenes::voices())),
             Effect::PlaySample { voice, .. } => self.later(2500, Input::SampleEnded(voice)),
-            Effect::Examine { job, round } => self.later(
-                600,
-                Input::Examined {
-                    job,
-                    round,
-                    finding: Ok(Finding::Done),
-                },
-            ),
+            Effect::Weigh { run, news } => self.weigh(run, &news),
             Effect::Wait {
                 job,
                 round,

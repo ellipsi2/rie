@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rie_core::{Agent, ApprovalId, Body, Job, JobId, Report};
 
 use crate::Config;
-use crate::worker::{Command, Event, Worker};
+use crate::worker::{Command, Event, Source, Worker};
 
 /// How long closing the app waits for the agents to exit.
 const FAREWELL: Duration = Duration::from_secs(3);
@@ -50,7 +50,12 @@ impl Runner {
         }
     }
 
-    /// `carry` takes the uncommitted changes of the project along into the job's worktree.
+    /// The agents that can be given a job now.
+    pub fn installed(&self) -> Vec<Agent> {
+        self.config.installed()
+    }
+
+    /// `source` is what the job's worktree is made from.
     pub fn start(
         &self,
         job: JobId,
@@ -58,10 +63,11 @@ impl Runner {
         project: PathBuf,
         title: String,
         prompt: String,
-        carry: bool,
+        source: Source,
     ) {
-        let worker =
-            |orders| Worker::new(job, agent, project, title, None, None, orders).carrying(carry);
+        let worker = |orders| {
+            Worker::new(job, agent, project, title, None, None, orders).beginning_from(source)
+        };
         let command = Command::Tell {
             from_start: prompt.clone(),
             text: prompt,
@@ -70,8 +76,8 @@ impl Runner {
     }
 
     /// Continues the live session, or `job.session` in `job.workdir` when it has ended.
-    /// `carry` is as in [`Runner::start`], for a job that has no folder yet.
-    pub fn tell(&self, job: &Job, text: String, carry: bool) {
+    /// `source` is as in [`Runner::start`], for a job that has no folder yet.
+    pub fn tell(&self, job: &Job, text: String, source: Source) {
         let worker = |orders| {
             Worker::new(
                 job.id,
@@ -82,7 +88,7 @@ impl Runner {
                 job.session.clone(),
                 orders,
             )
-            .carrying(carry)
+            .beginning_from(source)
         };
         let from_start = told_so_far(job, &text);
         self.order(job.id, Some(worker), Command::Tell { text, from_start });

@@ -46,6 +46,14 @@ pub enum Event {
     Child(u64, FromChild),
 }
 
+/// Where the folder of a job without one is made from.
+pub enum Source {
+    /// The job's project as it is committed, and with `carry` as it is now.
+    Project { carry: bool },
+    /// The folder of the job it takes over from, as it is now.
+    Folder(PathBuf),
+}
+
 pub struct Worker {
     job: JobId,
     agent: Agent,
@@ -53,8 +61,7 @@ pub struct Worker {
     title: String,
     workdir: Option<PathBuf>,
     session: Option<String>,
-    /// Whether a new worktree gets the uncommitted changes of the project.
-    carry: bool,
+    source: Source,
     orders: Sender<Event>,
     /// Commands that came while a program was being closed.
     later: VecDeque<Command>,
@@ -129,7 +136,7 @@ impl Worker {
             title,
             workdir,
             session,
-            carry: false,
+            source: Source::Project { carry: false },
             orders,
             later: VecDeque::new(),
             started: 0,
@@ -137,9 +144,20 @@ impl Worker {
         }
     }
 
-    pub fn carrying(mut self, carry: bool) -> Self {
-        self.carry = carry;
+    pub fn beginning_from(mut self, source: Source) -> Self {
+        self.source = source;
         self
+    }
+
+    fn make_folder(&self, config: &Config) -> Result<PathBuf, String> {
+        let (from, carry) = match &self.source {
+            Source::Project { carry } => (&self.project, *carry),
+            Source::Folder(folder) if !folder.is_dir() => {
+                return Err("이어받을 작업 폴더가 없어졌어요.".into());
+            }
+            Source::Folder(folder) => (folder, true),
+        };
+        folder::make(&config.data_dir, from, self.job, &self.title, carry)
     }
 
     pub fn run(mut self, config: &Config, report: &Report, events: &Receiver<Event>) {
@@ -220,14 +238,9 @@ impl Worker {
     ) -> Result<Option<Live>, Halt> {
         let workdir = match &self.workdir {
             Some(workdir) => workdir.clone(),
-            None => folder::make(
-                &config.data_dir,
-                &self.project,
-                self.job,
-                &self.title,
-                self.carry,
-            )
-            .map_err(|why| Halt::new(Cure::User, why))?,
+            None => self
+                .make_folder(config)
+                .map_err(|why| Halt::new(Cure::User, why))?,
         };
         if self.workdir.is_none() {
             self.workdir = Some(workdir.clone());

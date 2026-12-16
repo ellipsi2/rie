@@ -24,7 +24,7 @@ pub enum Knob {
     Say,
     Projects,
     Learn,
-    Carry,
+    Autonomy,
     Changes,
 }
 
@@ -221,16 +221,11 @@ const TABLE: &[Row] = &[
         &[(ON, "켜기"), (OFF, "끄기")],
     ),
     row(
-        Knob::Carry,
-        "carry",
-        "멈춘 일 이어 가기",
-        ALL,
-        &[
-            (ALL, "끝날 때까지"),
-            ("30", "30번까지"),
-            ("10", "10번까지"),
-            (OFF, "끄기"),
-        ],
+        Knob::Autonomy,
+        "autonomy",
+        "자율 진행 한도",
+        "10",
+        &[(OFF, "끄기"), ("5", "5번"), ("10", "10번"), ("20", "20번")],
     ),
     row(
         Knob::Changes,
@@ -267,7 +262,7 @@ impl Knob {
                 Knob::Say,
                 Knob::Projects,
                 Knob::Learn,
-                Knob::Carry,
+                Knob::Autonomy,
             ],
         ),
         ("작업 폴더", &[Knob::Changes]),

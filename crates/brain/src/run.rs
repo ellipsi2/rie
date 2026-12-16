@@ -11,8 +11,8 @@ use tokio::process::Command;
 
 use crate::{Config, Trouble};
 
-/// Far more than an answer needs.
-const MOST: u64 = 4 << 20;
+/// Far more than an answer needs, even when the output tells every file that was read.
+const MOST: u64 = 64 << 20;
 
 /// What a run is for.
 pub(crate) struct Task {
@@ -20,6 +20,8 @@ pub(crate) struct Task {
     /// The shape of the answer.
     pub(crate) schema: Value,
     pub(crate) prompt: String,
+    /// The folders it may read and search in. Without any it can do nothing but answer.
+    pub(crate) reads: Vec<PathBuf>,
 }
 
 /// Returns the answer in the shape the task asks for, not yet checked against the moment.
@@ -30,7 +32,16 @@ pub(crate) async fn claude(
 ) -> Result<Value, Trouble> {
     let program = find(config).ok_or(Trouble::NotInstalled)?;
     std::fs::create_dir_all(&config.folder).map_err(|_| Trouble::Failed)?;
-    let mut child = Command::new(program)
+    let tools = if task.reads.is_empty() {
+        ""
+    } else {
+        "Read,Glob,Grep"
+    };
+    let mut command = Command::new(program);
+    for folder in &task.reads {
+        command.arg("--add-dir").arg(folder);
+    }
+    let mut child = command
         .args(["-p", "--output-format", "json"])
         .args(["--json-schema", &task.schema.to_string()])
         .args(["--system-prompt", &task.rules])
@@ -39,7 +50,10 @@ pub(crate) async fn claude(
         // No CLAUDE.md, skills, plugins, hooks, MCP servers or memory, but the user's sign-in.
         .args(["--safe-mode", "--setting-sources", "user"])
         .args(["--strict-mcp-config", "--disable-slash-commands"])
-        .args(["--tools", "", "--no-session-persistence"])
+        // The user's own settings can allow more, so the mode is named: outside of the folders
+        // above a tool would have to ask, and nobody is there to answer.
+        .args(["--tools", tools, "--permission-mode", "manual"])
+        .arg("--no-session-persistence")
         // A key in the environment would be used, and billed, instead of the user's sign-in.
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("CLAUDECODE")

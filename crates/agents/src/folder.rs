@@ -12,15 +12,16 @@ use rie_core::JobId;
 
 use crate::config;
 
-/// Makes the folder for a new job. `carry` takes along what is not committed yet.
+/// Makes the folder for a new job out of `from`, which is its project or the folder of another
+/// job, as of the commit that is checked out there. `carry` takes along what is not committed yet.
 pub fn make(
     data_dir: &Path,
-    project: &Path,
+    from: &Path,
     job: JobId,
     title: &str,
     carry: bool,
 ) -> Result<PathBuf, String> {
-    let project = project
+    let project = from
         .canonicalize()
         .map_err(|_| "프로젝트 폴더를 찾지 못했어요.".to_owned())?;
     let Some((top, inside)) = repository(&project)? else {

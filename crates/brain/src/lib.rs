@@ -1,12 +1,12 @@
 //! What rie thinks with: the Claude Code on this Mac, signed in as the user.
 //!
-//! Every turn is one short run that can do nothing but answer. Each run is told the recent
-//! conversation instead of resuming a session: [`State`] already keeps the conversation, over
-//! restarts and with the things rie said on its own, which a resumed session never saw. It also
-//! keeps old job states out of the model's sight and the user's own session list clean.
+//! Every turn is one run that can read in the project folders and answer, and nothing else. Each
+//! run is told the recent conversation instead of resuming a session: [`State`] already keeps the
+//! conversation, over restarts and with the things rie said on its own, which a resumed session
+//! never saw. It also keeps old job states out of the model's sight and the user's own session
+//! list clean.
 
 mod folders;
-mod follow;
 mod prompt;
 mod reflect;
 mod reply;
@@ -16,8 +16,11 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rie_core::{Input, Job, Knob, Report, State, Tuning, Turn};
+use rie_core::{Agent, Input, Job, Knob, News, Report, State, Tuning, Turn};
+use serde_json::Value;
 use tokio::time::timeout;
+
+use prompt::{Cause, Scene};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -52,36 +55,37 @@ impl Brain {
         Self { config, report }
     }
 
-    /// Thinks about one turn. Leads to exactly one `Replied` or `BrainFailed`.
-    pub fn ask(&self, turn: Turn, state: &State) {
-        let scene = prompt::Scene::new(&turn, state);
-        let (config, report) = (self.config.clone(), self.report.clone());
-        let tuning = state.tuning.clone();
-        std::thread::spawn(move || {
-            report(match think(config, &tuning, scene) {
-                Ok(reply) => Input::Replied(reply),
-                Err(trouble) => Input::BrainFailed(trouble.sentence().into()),
-            });
+    /// Thinks about one turn. Leads to exactly one `Replied` or `BrainFailed`. `agents` are those
+    /// that can be given a job.
+    pub fn ask(&self, turn: Turn, state: &State, agents: &[Agent]) {
+        let scene = Scene::new(Cause::Said(&turn), state, agents);
+        self.think(scene, &state.tuning, reply::check, |reply| match reply {
+            Ok(reply) => Input::Replied(reply),
+            Err(trouble) => Input::BrainFailed(trouble.sentence().into()),
         });
     }
 
-    /// Looks at a job whose turn ended. Leads to exactly one `Examined`.
-    pub fn examine(&self, job: &Job, round: u64, state: &State) {
-        let look = follow::Look::new(job, state);
-        let (config, report) = (self.config.clone(), self.report.clone());
-        let (id, tuning) = (job.id, state.tuning.clone());
-        std::thread::spawn(move || {
-            let thinking = async {
-                let answer = run::claude(&config, &tuning, &look.task()).await?;
-                follow::check(answer).ok_or(Trouble::Failed)
-            };
-            let finding = within(patience(&config, &tuning), thinking);
-            report(Input::Examined {
-                job: id,
-                round,
-                finding: finding.map_err(|trouble| trouble.why().into()),
-            });
+    /// Decides what follows from `news`. Leads to exactly one `Weighed` with the number `run`.
+    pub fn weigh(&self, run: u64, news: News, state: &State, agents: &[Agent]) {
+        let scene = Scene::new(Cause::News(&news), state, agents);
+        self.think(scene, &state.tuning, reply::check_decision, move |found| {
+            Input::Weighed {
+                run,
+                decision: found.map_err(|trouble| trouble.why().into()),
+            }
         });
+    }
+
+    fn think<T: 'static>(
+        &self,
+        scene: Scene,
+        tuning: &Tuning,
+        check: fn(Value, &Scene, &[PathBuf]) -> Option<T>,
+        input: impl FnOnce(Result<T, Trouble>) -> Input + Send + 'static,
+    ) {
+        let (config, report) = (self.config.clone(), self.report.clone());
+        let tuning = tuning.clone();
+        std::thread::spawn(move || report(input(think(config, &tuning, scene, check))));
     }
 
     /// Looks for a lesson in a job that had to be told more. Leads to exactly one `Reflected`.
@@ -134,26 +138,31 @@ impl Trouble {
     }
 }
 
-fn think(
+fn think<T>(
     config: Config,
     tuning: &Tuning,
-    scene: prompt::Scene,
-) -> Result<rie_core::Reply, Trouble> {
+    scene: Scene,
+    check: fn(Value, &Scene, &[PathBuf]) -> Option<T>,
+) -> Result<T, Trouble> {
     let most = tuning.number(Knob::Projects);
     let thinking = async {
         let home = config.home.clone();
         // A disk that does not answer must not keep the user waiting forever.
-        let folders = tokio::task::spawn_blocking(move || folders::known(&home, most))
-            .await
-            .map_err(|_| Trouble::Failed)?;
-        let folders = scene.with_its_own(folders);
+        let (scene, folders, reads) = tokio::task::spawn_blocking(move || {
+            let folders = scene.with_its_own(folders::known(&home, most));
+            let reads = scene.readable(&folders);
+            (scene, folders, reads)
+        })
+        .await
+        .map_err(|_| Trouble::Failed)?;
         let task = run::Task {
             rules: prompt::rules(tuning),
-            schema: reply::schema(),
+            schema: reply::schema(scene.is_news),
             prompt: scene.prompt(&folders),
+            reads,
         };
         let answer = run::claude(&config, tuning, &task).await?;
-        reply::check(answer, &scene, &folders).ok_or(Trouble::Failed)
+        check(answer, &scene, &folders).ok_or(Trouble::Failed)
     };
     within(patience(&config, tuning), thinking)
 }
