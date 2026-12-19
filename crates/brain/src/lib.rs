@@ -1,4 +1,4 @@
-//! What rie thinks with: the Claude Code on this Mac, signed in as the user.
+//! What rie thinks with: the Claude Code on this computer, signed in as the user.
 //!
 //! Every turn is one run that can read in the project folders and answer, and nothing else. Each
 //! run is told the recent conversation instead of resuming a session: [`State`] already keeps the

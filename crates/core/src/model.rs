@@ -399,7 +399,10 @@ impl Job {
         folders
             .into_iter()
             .flatten()
-            .filter_map(|folder| work.what.strip_prefix(folder.to_str()?)?.strip_prefix('/'))
+            .filter_map(|folder| {
+                let rest = work.what.strip_prefix(folder.to_str()?)?;
+                rest.strip_prefix(std::path::is_separator)
+            })
             .find(|rest| !rest.is_empty())
             .unwrap_or(&work.what)
     }
@@ -462,7 +465,7 @@ pub struct Pick {
 /// What the user picked. The names are kept for when a thing is not there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choices {
-    /// `None` follows the microphone macOS is set to.
+    /// `None` follows the microphone the system is set to.
     pub microphone: Option<Pick>,
     /// `None` takes the first voice of the account.
     pub voice: Option<Pick>,
@@ -471,7 +474,7 @@ pub struct Choices {
 /// The microphones connected now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Microphones {
-    /// The name of the one macOS is set to.
+    /// The name of the one the system is set to.
     pub usual: Option<String>,
     pub all: Vec<Pick>,
 }

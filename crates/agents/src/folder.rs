@@ -1,10 +1,7 @@
 //! The folder a job works in: a Git worktree of its own, or the project itself outside Git.
 
-use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::symlink;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -21,9 +18,7 @@ pub fn make(
     title: &str,
     carry: bool,
 ) -> Result<PathBuf, String> {
-    let project = from
-        .canonicalize()
-        .map_err(|_| "프로젝트 폴더를 찾지 못했어요.".to_owned())?;
+    let project = real(from).map_err(|_| "프로젝트 폴더를 찾지 못했어요.".to_owned())?;
     let Some((top, inside)) = repository(&project)? else {
         return Ok(project);
     };
@@ -35,7 +30,7 @@ pub fn make(
     }
     let root = data_dir.join("worktrees");
     fs::create_dir_all(&root).map_err(|_| not_made())?;
-    let root = root.canonicalize().map_err(|_| not_made())?;
+    let root = real(&root).map_err(|_| not_made())?;
 
     let name = short_name(title, job);
     let (folder, branch) = (1..100)
@@ -113,18 +108,52 @@ fn carry_changes(top: &Path, folder: &Path) -> Option<()> {
         .filter(|output| output.status.success())?
         .stdout;
     for name in new.split(|b| *b == 0).filter(|name| !name.is_empty()) {
-        let name = Path::new(OsStr::from_bytes(name));
+        let name = named(name)?;
         let (from, to) = (top.join(name), folder.join(name));
         let kind = fs::symlink_metadata(&from).ok()?.file_type();
         fs::create_dir_all(to.parent()?).ok()?;
         if kind.is_symlink() {
-            symlink(fs::read_link(&from).ok()?, &to).ok()?;
+            copy_link(&from, &to).ok()?;
         } else if kind.is_file() {
             fs::copy(&from, &to).ok()?;
         }
         // A folder here is another repository inside this one. Git does not look into it.
     }
     Some(())
+}
+
+/// The path Git wrote as `name`.
+#[cfg(unix)]
+fn named(name: &[u8]) -> Option<&Path> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(Path::new(std::ffi::OsStr::from_bytes(name)))
+}
+
+#[cfg(windows)]
+fn named(name: &[u8]) -> Option<&Path> {
+    std::str::from_utf8(name).ok().map(Path::new)
+}
+
+#[cfg(unix)]
+fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(from)?, to)
+}
+
+/// Fails unless Windows lets the user make links, which takes its developer mode.
+#[cfg(windows)]
+fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let target = fs::read_link(from)?;
+    match from.is_dir() {
+        true => symlink_dir(target, to),
+        false => symlink_file(target, to),
+    }
+}
+
+/// The one true path of `path`. On Windows it is in the form that Git and the agents take,
+/// without the `\\?\` in front.
+fn real(path: &Path) -> io::Result<PathBuf> {
+    dunce::canonicalize(path)
 }
 
 /// Removes a worktree made by [`make`] unless something in it exists nowhere else. The
@@ -134,8 +163,8 @@ pub fn remove(data_dir: &Path, workdir: &Path) {
 }
 
 fn try_remove(data_dir: &Path, workdir: &Path) -> Option<()> {
-    let root = data_dir.join("worktrees").canonicalize().ok()?;
-    let inside = workdir.canonicalize().ok()?;
+    let root = real(&data_dir.join("worktrees")).ok()?;
+    let inside = real(workdir).ok()?;
     let name = inside.strip_prefix(&root).ok()?.components().next()?;
     let folder = root.join(name);
     let ask = |args: &[&str]| {
@@ -168,7 +197,7 @@ fn repository(project: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
     if found.status.success() {
         let top = String::from_utf8(found.stdout).map_err(|_| not_made())?;
         let top = PathBuf::from(top.trim_end_matches('\n'));
-        let top = top.canonicalize().map_err(|_| not_made())?;
+        let top = real(&top).map_err(|_| not_made())?;
         let inside = project.strip_prefix(&top).map_err(|_| not_made())?;
         return Ok(Some((top.clone(), inside.to_owned())));
     }
@@ -196,6 +225,11 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
     command.env("PATH", config::path()).env("LC_ALL", "C");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+    );
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",

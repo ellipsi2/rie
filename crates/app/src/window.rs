@@ -8,8 +8,8 @@ use rie_core::{
     Work,
 };
 use rune::{
-    App, AppSpec, Curve, Cx, Easing, El, FontSmoothing, MenuItem, TextEdit, Titlebar, Transition,
-    Tx, WakeKey, row,
+    App, AppSpec, Chord, ChordKey, ChordMod, Curve, Cx, Easing, El, FontSmoothing, KeyEvent,
+    MenuItem, TextEdit, Titlebar, Transition, Tx, WakeKey, row,
 };
 
 use crate::theme::theme;
@@ -325,7 +325,23 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         // Naming the fade loads the layers it draws with, which rune's unnamed default does not.
         .transition(Transition::opacity())
         .child(side::view(ui, cx.window_width() <= 700.0, t))
-        .child(room::view(ui, cx.is_reduced_motion(), t))
+        .child(room::view(
+            ui,
+            cx.is_reduced_motion(),
+            cx.chrome_insets().trailing,
+            t,
+        ))
+}
+
+/// Opens the settings with the keys of their menu item. On Windows a window with a title bar
+/// of its own has no menu, and the keys of the menu go unheard.
+fn on_key(ui: &mut Ui, key: &KeyEvent, tx: &mut Tx) -> bool {
+    const SETTINGS: Chord = Chord::new(ChordKey::Char(',')).with(ChordMod::Primary);
+    let wanted = SETTINGS.matches(key);
+    if wanted {
+        ui.open(Room::Settings, tx);
+    }
+    wanted
 }
 
 /// The window without its state, for [`run`] and for tests that drive it without a screen.
@@ -335,6 +351,7 @@ pub fn app(init: impl FnOnce() -> Ui + 'static) -> App<Ui> {
         families: ("System Font, Apple SD Gothic Neo", "ui-monospace"),
         scenes: SCENES,
         poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::without_init("rie-bot", (1040.0, 680.0), view)
     };
     spec.with_init(init)
@@ -347,7 +364,7 @@ pub fn app(init: impl FnOnce() -> Ui + 'static) -> App<Ui> {
                 ui.open(Room::Settings, tx)
             })
             .id("settings")
-            .key_equivalent("cmd+,".parse().expect("a known key")),
+            .key_equivalent("mod+,".parse().expect("a known key")),
         )
         .tab_visits_controls(true)
         .on_focus(|ui, focused, tx| {
@@ -379,10 +396,9 @@ pub fn run(hands: fn(Report) -> Box<dyn Hands>) {
 fn open(hands: fn(Report) -> Box<dyn Hands>, report: Report) -> Ui {
     let fake = std::env::var_os(FAKE).is_some();
     let headless = rune::tooling::is_headless();
-    let path = std::env::var_os(DATA).map(PathBuf::from).or_else(|| {
-        let home = std::env::home_dir().filter(|_| !fake && !headless)?;
-        Some(home.join("Library/Application Support/rie-bot/state.json"))
-    });
+    let path = std::env::var_os(DATA)
+        .map(PathBuf::from)
+        .or_else(|| (!fake && !headless).then(|| rie_agents::data_dir().join("state.json")));
     let (store, state) = match path.map(Store::open) {
         Some((store, state)) => (Some(store), state),
         None => (None, None),

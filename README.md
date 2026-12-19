@@ -1,8 +1,10 @@
 # rie-bot
 
-말로 Claude Code, Codex, Antigravity에 일을 맡기는 Mac 앱.
+말로 Claude Code, Codex, Antigravity에 일을 맡기는 Mac과 Windows 앱.
 
 ## 만들기
+
+### Mac
 
 Rust 1.99.1 (rustup)과 rune의 `rune` 명령이 필요하다. rune은 `Cargo.toml`에 적힌 rev로 고정한다.
 
@@ -14,16 +16,39 @@ ditto ../../target/dist/rie-bot.app /Applications/rie-bot.app
 
 앱은 꼭 내장 디스크(`/Applications`)에서 켠다. 에이전트가 빌드로 바쁘게 만드는 디스크에서 켜면, macOS가 앱의 코드를 그 디스크에서 다시 읽는 동안 창이 멈춘다.
 
+### Windows
+
+Rust 1.99.1 (rustup)과 Git for Windows가 필요하다.
+
+```powershell
+cargo build --release -p rie-app      # target\release\rie-app.exe
+```
+
+`rie-app.exe` 하나로 돌아가니 원하는 폴더로 옮겨도 된다.
+
 ## 켜기
+
+Mac:
 
 ```sh
 open /Applications/rie-bot.app                                             # 진짜 도구와 ElevenLabs를 쓴다
 RIE_BOT_FAKE=1 /Applications/rie-bot.app/Contents/MacOS/rie-app             # 아무것도 부르지 않는 연습용
 ```
 
-ElevenLabs 키는 로그인 키체인의 `rie-bot-elevenlabs` 항목(계정 `elevenlabs`)에서 읽는다.
+Windows:
 
-마이크와 목소리, 그리고 품질·속도·비용이 걸린 값은 모두 앱의 설정(⌘,)에서 고른다. 그 목록과 처음 값은 `crates/core/src/tuning.rs`의 표 하나에 있다. 고른 값은 `~/Library/Application Support/rie-bot/state.json`에 남는다.
+```powershell
+.\target\release\rie-app.exe                              # 진짜 도구와 ElevenLabs를 쓴다
+$env:RIE_BOT_FAKE=1; .\target\release\rie-app.exe         # 아무것도 부르지 않는 연습용
+```
+
+ElevenLabs 키는 로그인 키체인의 `rie-bot-elevenlabs` 항목(계정 `elevenlabs`)에서 읽는다. Windows에서는 자격 증명 관리자의 "일반 자격 증명" `rie-bot-elevenlabs`에서 읽는다. 명령으로 넣으려면:
+
+```powershell
+cmdkey /generic:rie-bot-elevenlabs /user:elevenlabs /pass    # 키는 물을 때 붙여 넣는다
+```
+
+마이크와 목소리, 그리고 품질·속도·비용이 걸린 값은 모두 앱의 설정(⌘, Windows에서는 Ctrl+,)에서 고른다. 그 목록과 처음 값은 `crates/core/src/tuning.rs`의 표 하나에 있다. 고른 값은 `~/Library/Application Support/rie-bot/state.json`, Windows에서는 `%LOCALAPPDATA%\rie-bot\state.json`에 남는다.
 
 ## 끝까지 이어 가기
 

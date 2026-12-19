@@ -22,4 +22,5 @@ rune-media = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6d
 wgpu = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7bd2e072f7b5c6da3d62fef0ad9a929fe72bba00" }

@@ -5,7 +5,7 @@ use crate::pixels::waiting;
 use crate::theme::{Theme, body, seat, small};
 use crate::{Ui, room};
 
-pub fn view(ui: &Ui, t: &Theme) -> El {
+pub fn view(ui: &Ui, taken: f32, t: &Theme) -> El {
     let page = col()
         .key("settings")
         .grow(1.0)
@@ -28,7 +28,7 @@ pub fn view(ui: &Ui, t: &Theme) -> El {
                         .map(|(name, knobs)| tuning(ui, name, knobs, t).mt(28.0)),
                 ),
         );
-    room::frame("settings", room::bar("설정"), t).child(page)
+    room::frame("settings", room::bar("설정", taken), t).child(page)
 }
 
 fn group(name: &'static str, rows: impl IntoIterator<Item = El>) -> El {

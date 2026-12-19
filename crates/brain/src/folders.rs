@@ -40,21 +40,30 @@ pub(crate) fn known(home: &Path, most: Option<usize>) -> Vec<PathBuf> {
 }
 
 fn is_project(folder: &Path, home: &Path) -> bool {
+    #[cfg(windows)]
+    let scratch = [std::env::temp_dir(), home.join("AppData")];
+    #[cfg(not(windows))]
     let scratch = [
-        Path::new("/tmp"),
-        Path::new("/private/tmp"),
-        Path::new("/var/folders"),
-        Path::new("/private/var/folders"),
-        &home.join("Library"),
-    ]
-    .iter()
-    .any(|place| folder.starts_with(place));
+        "/tmp".into(),
+        "/private/tmp".into(),
+        "/var/folders".into(),
+        "/private/var/folders".into(),
+        home.join("Library"),
+    ];
+    let scratch = scratch.iter().any(|place| is_in(folder, place));
     folder.is_absolute()
         && !scratch
-        && !home.starts_with(folder)
+        && !is_in(home, folder)
         && folder.is_dir()
         // In a linked worktree, such as the one a job runs in, `.git` is a file.
         && !folder.join(".git").is_file()
+}
+
+fn is_in(folder: &Path, place: &Path) -> bool {
+    // Windows takes a path in any case, and Claude Code keeps it as it was typed.
+    #[cfg(windows)]
+    let [folder, place] = [folder, place].map(|path| path.as_os_str().to_ascii_lowercase());
+    Path::new(&folder).starts_with(Path::new(&place))
 }
 
 /// Claude Code keeps the conversations of a project in a folder named after it, which changes

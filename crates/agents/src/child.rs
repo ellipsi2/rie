@@ -7,10 +7,10 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 
 use crate::config;
+use crate::group::Group;
 
 /// How much of what a program complained about is kept.
 const COMPLAINT: usize = 4096;
@@ -25,7 +25,7 @@ pub enum FromChild {
 }
 
 pub struct Child {
-    group: Option<Pid>,
+    group: Group,
     input: Option<Sender<Value>>,
     complaint: Arc<Mutex<Vec<u8>>>,
 }
@@ -42,7 +42,6 @@ impl Child {
             .args(args)
             .current_dir(workdir)
             .env("PATH", config::path())
-            .env("PWD", workdir)
             // Set when rie itself was started from a Claude Code session.
             .env_remove("CLAUDECODE")
             // Makes Claude Code say when no further turn follows.
@@ -50,10 +49,10 @@ impl Child {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // A Windows path in it means nothing to the shells that read it.
         #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command.spawn()?;
-        let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+        command.env("PWD", workdir);
+        let (mut child, group) = Group::spawn(&mut command)?;
         let complaint = Arc::new(Mutex::new(Vec::new()));
 
         let (input, lines) = mpsc::channel::<Value>();
@@ -127,17 +126,11 @@ impl Child {
     }
 
     pub fn ask_to_exit(&self) {
-        self.signal(Signal::TERM);
+        self.group.ask_to_exit();
     }
 
-    /// Ends it and everything it started in its own process group.
+    /// Ends it and everything it started.
     pub fn kill(&self) {
-        self.signal(Signal::KILL);
-    }
-
-    fn signal(&self, signal: Signal) {
-        if let Some(group) = self.group {
-            let _ = kill_process_group(group, signal);
-        }
+        self.group.kill();
     }
 }

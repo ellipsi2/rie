@@ -12,7 +12,7 @@ pub type Sink = Box<dyn Fn(&[i16]) + Send + Sync>;
 /// Which sound to take from a microphone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
-    /// The id of the microphone, or `None` for the one macOS is set to.
+    /// The id of the microphone, or `None` for the one the system is set to.
     pub id: Option<String>,
     /// Samples a second.
     pub rate: u32,
@@ -46,7 +46,7 @@ pub trait Playback: Send {
     fn over(&self) -> bool;
 }
 
-pub struct MacMicrophone;
+pub struct SystemMicrophone;
 
 struct Recording(AudioInputStream);
 
@@ -58,7 +58,7 @@ impl Drop for Recording {
     }
 }
 
-impl Microphone for MacMicrophone {
+impl Microphone for SystemMicrophone {
     fn list(&self) -> Microphones {
         let devices = list_audio_input_devices();
         Microphones {
@@ -122,11 +122,11 @@ fn mono(samples: &[f32], channels: usize, input: Option<usize>) -> Vec<i16> {
         .collect()
 }
 
-pub struct MacSpeaker;
+pub struct SystemSpeaker;
 
 struct Playing(AudioOutput);
 
-impl Speaker for MacSpeaker {
+impl Speaker for SystemSpeaker {
     fn open(&self, rate: u32) -> Result<Box<dyn Playback>, Trouble> {
         let output = AudioOutput::open(spec(rate)).map_err(|_| Trouble::NoSpeaker)?;
         Ok(Box::new(Playing(output)))

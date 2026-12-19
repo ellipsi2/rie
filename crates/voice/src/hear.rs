@@ -11,6 +11,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+use crate::clean::{self, Cleaner};
 use crate::hold::Sounds;
 use crate::service::Service;
 use crate::{Trouble, rate};
@@ -43,8 +44,12 @@ struct Event {
 /// How one press is to be heard.
 #[derive(Clone)]
 pub(crate) struct Wanted {
-    /// Samples a second.
-    pub(crate) rate: u32,
+    /// Samples a second from the microphone.
+    pub(crate) recorded: u32,
+    /// Samples a second to the service.
+    rate: u32,
+    /// Whether the noise is taken out in between.
+    clean: bool,
     /// Seconds after which a pause ends a part.
     cut: usize,
     /// Whether the recogniser is told the names of the tools.
@@ -55,8 +60,12 @@ pub(crate) struct Wanted {
 
 impl Wanted {
     pub(crate) fn new(tuning: &Tuning) -> Self {
+        let rate = rate(tuning, Knob::MicRate);
+        let clean = tuning.is_on(Knob::Denoise);
         Self {
-            rate: rate(tuning, Knob::MicRate),
+            recorded: if clean { clean::RATE } else { rate },
+            rate,
+            clean,
             cut: tuning.number(Knob::Cut).unwrap_or(20),
             names: tuning.is_on(Knob::Names),
             languages: match tuning.get(Knob::Language) {
@@ -74,22 +83,40 @@ impl Wanted {
 }
 
 /// What came out of the microphone during one press.
-#[derive(Default)]
 struct Recorded {
     samples: usize,
     peak: u16,
+    cleaner: Option<Cleaner>,
 }
 
 impl Recorded {
-    fn add(&mut self, samples: &[i16]) {
+    fn new(wanted: &Wanted) -> Self {
+        Self {
+            samples: 0,
+            peak: 0,
+            cleaner: wanted.clean.then(|| Cleaner::new(wanted.rate)),
+        }
+    }
+
+    /// Gives back what is ready to be sent.
+    fn add(&mut self, samples: Vec<i16>) -> Vec<i16> {
         self.samples += samples.len();
         let peak = samples.iter().map(|s| s.unsigned_abs()).max();
         self.peak = self.peak.max(peak.unwrap_or(0));
+        match &mut self.cleaner {
+            Some(cleaner) => cleaner.clean(&samples),
+            None => samples,
+        }
+    }
+
+    /// What was held back until the button came up.
+    fn rest(&mut self) -> Vec<i16> {
+        self.cleaner.as_mut().map(Cleaner::rest).unwrap_or_default()
     }
 
     /// Why there are no words.
     fn trouble(&self, wanted: &Wanted) -> Trouble {
-        if self.samples < wanted.samples(TAP) {
+        if (self.samples as f32) < wanted.recorded as f32 * TAP {
             Trouble::TooShort
         } else if self.peak < HISS {
             Trouble::Silent
@@ -107,7 +134,7 @@ pub(crate) async fn listen(
     sounds: Sounds,
     report: &Report,
 ) -> Result<String, Trouble> {
-    let mut recorded = Recorded::default();
+    let mut recorded = Recorded::new(wanted);
     let text = transcribe(service, wanted, sounds, report, &mut recorded).await?;
     if text.is_empty() {
         return Err(recorded.trouble(wanted));
@@ -131,12 +158,15 @@ async fn transcribe(
             line = &mut connecting => break line?,
             sound = sounds.recv(), if !released => match sound {
                 Some(samples) => {
-                    let samples = samples?;
-                    recorded.add(&samples);
-                    waiting.extend(samples);
+                    waiting.extend(recorded.add(samples?));
                 }
-                None if waiting.is_empty() => return Ok(String::new()),
-                None => released = true,
+                None => {
+                    waiting.extend(recorded.rest());
+                    if waiting.is_empty() {
+                        return Ok(String::new());
+                    }
+                    released = true;
+                }
             },
         }
     };
@@ -167,14 +197,13 @@ async fn transcribe(
         tokio::select! {
             sound = sounds.recv(), if !released => match sound {
                 Some(samples) => {
-                    let samples = samples?;
-                    recorded.add(&samples);
-                    call.waiting.extend(samples);
+                    call.waiting.extend(recorded.add(samples?));
                     sent = call.send_pieces().await;
                     deadline = Instant::now() + patience;
                 }
                 None => {
                     released = true;
+                    call.waiting.extend(recorded.rest());
                     sent = call.send_last().await;
                     deadline = Instant::now() + patience;
                 }

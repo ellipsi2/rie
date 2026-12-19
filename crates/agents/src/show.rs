@@ -5,8 +5,11 @@ use std::fmt::Write;
 use serde_json::Value;
 use similar::{ChangeTag, TextDiff};
 
+/// Lines that differ only in how they end are the same. A file on Windows mostly ends them in
+/// another way than an agent writes them.
 pub fn diff(old: &str, new: &str) -> Vec<String> {
-    let diff = TextDiff::from_lines(old, new);
+    let [old, new] = [old, new].map(|text| text.replace("\r\n", "\n"));
+    let diff = TextDiff::from_lines(&old, &new);
     let mut lines = Vec::new();
     for op in diff.grouped_ops(3).iter().flatten() {
         for change in diff.iter_changes(op) {
@@ -54,7 +57,8 @@ pub fn json(value: &Value) -> String {
 /// Characters that would hide or reorder the rest of the text are written out.
 pub fn visible(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
-    for c in text.chars() {
+    // The end of a line on Windows hides nothing.
+    for c in text.replace("\r\n", "\n").chars() {
         let hides = (c.is_control() && c != '\n' && c != '\t')
             || matches!(c,
                 '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'

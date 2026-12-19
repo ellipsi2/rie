@@ -4,6 +4,7 @@
 //! The microphone is open only between [`Voice::start_listening`] and
 //! [`Voice::finish_listening`]; `hold.rs` says how that is kept.
 
+mod clean;
 mod devices;
 mod hear;
 mod hold;
@@ -20,7 +21,9 @@ use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-pub use devices::{Ask, MacMicrophone, MacSpeaker, Microphone, Open, Playback, Sink, Speaker};
+pub use devices::{
+    Ask, Microphone, Open, Playback, Sink, Speaker, SystemMicrophone, SystemSpeaker,
+};
 pub use key::{KeyStore, Keychain};
 pub use trouble::Trouble;
 
@@ -65,8 +68,8 @@ pub struct Parts {
 impl Default for Parts {
     fn default() -> Self {
         Self {
-            microphone: Arc::new(MacMicrophone),
-            speaker: Arc::new(MacSpeaker),
+            microphone: Arc::new(SystemMicrophone),
+            speaker: Arc::new(SystemSpeaker),
             key: Arc::new(Keychain),
         }
     }
@@ -111,13 +114,13 @@ impl Voice {
         }
     }
 
-    /// Opens the microphone with this id, or the one macOS is set to. Leads to exactly one
+    /// Opens the microphone with this id, or the one the system is set to. Leads to exactly one
     /// `Heard`, which is never empty, or `HearingFailed`.
     pub fn start_listening(&self, microphone: Option<String>, tuning: &Tuning) {
         let wanted = hear::Wanted::new(tuning);
         let ask = Ask {
             id: microphone,
-            rate: wanted.rate,
+            rate: wanted.recorded,
             input: tuning.number(Knob::MicInput),
         };
         let mut current = lock(&self.hold);

@@ -1,7 +1,6 @@
 //! Runs a shell script in place of `claude`. It notes how it was called and answers as told.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -19,6 +18,72 @@ struct World {
     agents: Vec<Agent>,
 }
 
+/// Puts `script` where it can be run and returns what to run.
+#[cfg(unix)]
+fn install(program: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(program, script).unwrap();
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    program.into()
+}
+
+#[cfg(windows)]
+fn install(program: &Path, script: &str) -> PathBuf {
+    fs::write(program, script).unwrap();
+    let runs_it = program.with_extension("exe");
+    fs::copy(env!("CARGO_BIN_EXE_fake-claude"), &runs_it).unwrap();
+    runs_it
+}
+
+#[cfg(unix)]
+fn link(folder: &Path, link: &Path) {
+    std::os::unix::fs::symlink(folder, link).unwrap();
+}
+
+/// Anyone may make a junction, unlike a symbolic link.
+#[cfg(windows)]
+fn link(folder: &Path, link: &Path) {
+    let [folder, link] = [folder, link].map(|path| path.to_str().unwrap().replace('/', "\\"));
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J", &link, &folder])
+        .output();
+    assert!(made.unwrap().status.success());
+}
+
+fn set_modified(folder: &Path, time: SystemTime) {
+    let mut open = fs::File::options();
+    #[cfg(unix)]
+    open.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        open.access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    open.open(folder).unwrap().set_modified(time).unwrap();
+}
+
+#[cfg(unix)]
+fn runs(pid: &str) -> bool {
+    let listed = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let state = String::from_utf8(listed.stdout).unwrap();
+    !(state.is_empty() || state.starts_with('Z'))
+}
+
+#[cfg(windows)]
+fn runs(pid: &str) -> bool {
+    let listed = std::process::Command::new("tasklist")
+        .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+}
+
 impl World {
     /// `script` runs after the call was noted.
     fn new(name: &str, script: &str) -> Self {
@@ -30,14 +95,13 @@ impl World {
             "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 9\npwd > called\n\
              printf '%s\\0' \"$@\" > args\n{script}\n"
         );
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let program = install(&program, &script);
         let (send, reports) = mpsc::channel();
         let config = Config {
             program: Some(program),
             folder: root.join("empty"),
             home: root.join("home"),
-            patience: Some(Duration::from_secs(5)),
+            patience: Some(Duration::from_secs(30)),
         };
         Self {
             brain: Brain::new(config, report_to(send)),
@@ -144,7 +208,7 @@ impl World {
     }
 
     fn answer(&self) -> Input {
-        let first = self.reports.recv_timeout(Duration::from_secs(8)).unwrap();
+        let first = self.reports.recv_timeout(Duration::from_secs(40)).unwrap();
         let second = self.reports.recv_timeout(Duration::from_millis(50));
         assert!(second.is_err(), "one answer per question");
         first
@@ -250,7 +314,11 @@ fn a_run_can_only_answer_and_gets_the_words_through_standard_input() {
 fn runs_in_an_empty_folder_of_its_own() {
     let mut world = World::new("folder", "cat > /dev/null");
     let script = fs::read_to_string(world.root.join("claude")).unwrap();
-    let script = script.replacen("cd ", "pwd > \"$(dirname \"$0\")/where\"\ncd ", 1);
+    let script = script.replacen(
+        "cd ",
+        "(pwd -W 2> /dev/null || pwd) > \"$(dirname \"$0\")/where\"\ncd ",
+        1,
+    );
     fs::write(world.root.join("claude"), script).unwrap();
     world.say("안녕");
     let ran_in = fs::read_to_string(world.root.join("where")).unwrap();
@@ -497,9 +565,13 @@ fn only_real_project_folders_are_offered_and_the_last_used_comes_first() {
     fs::write(worktree.join(".git"), "gitdir: elsewhere").unwrap();
     fs::create_dir(old.join(".git")).unwrap();
     let alias = world.root.join("work/alias");
-    symlink(&linked, &alias).unwrap();
+    link(&linked, &alias);
     let home = world.root.join("home");
-    let scratch = home.join("Library/scratch");
+    let scratch = home.join(if cfg!(windows) {
+        "AppData/scratch"
+    } else {
+        "Library/scratch"
+    });
     fs::create_dir_all(&scratch).unwrap();
     for (folder, age) in [(&old, 300), (&new, 10), (&linked, 600)] {
         let name = folder
@@ -509,10 +581,7 @@ fn only_real_project_folders_are_offered_and_the_last_used_comes_first() {
         let conversations = home.join(".claude/projects").join(name);
         fs::create_dir_all(&conversations).unwrap();
         let used = SystemTime::now() - Duration::from_secs(age);
-        fs::File::open(conversations)
-            .unwrap()
-            .set_modified(used)
-            .unwrap();
+        set_modified(&conversations, used);
     }
     let gone = world.root.join("work/gone");
     world.remember(&[
@@ -573,18 +642,24 @@ fn every_failure_is_one_plain_sentence() {
 #[test]
 fn a_missing_program_is_said_plainly() {
     let mut world = World::new("missing", "");
-    fs::remove_file(world.root.join("claude")).unwrap();
+    let program = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    fs::remove_file(world.root.join(program)).unwrap();
     assert_eq!(world.say("안녕"), failed("Claude Code를 찾지 못했어요."));
 }
 
 #[test]
 fn a_run_that_takes_too_long_is_stopped() {
-    let mut world = World::new("slow", "echo $$ > pid\nexec sleep 30");
+    let mut world = World::new("slow", "echo ${FAKE_PID:-$$} > pid\nexec sleep 30");
     let config = Config {
-        program: Some(world.root.join("claude")),
+        program: Some(
+            world
+                .root
+                .join(format!("claude{}", std::env::consts::EXE_SUFFIX)),
+        ),
         folder: world.root.join("empty"),
         home: world.root.join("home"),
-        patience: Some(Duration::from_millis(500)),
+        // Long enough for the script to begin on Windows, where a shell is slow to start.
+        patience: Some(Duration::from_secs(2)),
     };
     let (send, reports) = mpsc::channel();
     (world.brain, world.reports) = (Brain::new(config, report_to(send)), reports);
@@ -593,14 +668,9 @@ fn a_run_that_takes_too_long_is_stopped() {
         world.say("안녕"),
         failed("생각이 너무 오래 걸려서 멈췄어요. 다시 말해 주세요.")
     );
-    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(start.elapsed() < Duration::from_secs(5));
     let pid = fs::read_to_string(world.root.join("pid")).unwrap();
-    let listed = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", pid.trim()])
-        .output()
-        .unwrap();
-    let state = String::from_utf8(listed.stdout).unwrap();
-    assert!(state.is_empty() || state.starts_with('Z'), "{state}");
+    assert!(!runs(pid.trim()));
 }
 
 #[test]

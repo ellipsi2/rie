@@ -2,7 +2,6 @@
 //! `claude` here is a shell script that plays both the brain and the agent; nothing real runs.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
@@ -89,6 +88,23 @@ impl Speaker for Nothing {
     }
 }
 
+/// Puts `script` where it can be run and returns what to run.
+#[cfg(unix)]
+fn install(program: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(program, script).unwrap();
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    program.into()
+}
+
+#[cfg(windows)]
+fn install(program: &Path, script: &str) -> PathBuf {
+    fs::write(program, script).unwrap();
+    let runs_it = program.with_extension("exe");
+    fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &runs_it).unwrap();
+    runs_it
+}
+
 struct World {
     state: State,
     hands: Outside,
@@ -111,7 +127,7 @@ impl World {
     /// `script` plays `claude`.
     fn with(script: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(folder.path()).unwrap();
         let project = root.join("notes-app");
         fs::create_dir(&project).unwrap();
         git(&project, &["init", "-q"]);
@@ -121,13 +137,9 @@ impl World {
 
         let home = root.join("home");
         fs::create_dir(&home).unwrap();
-        let program = root.join("claude");
-        fs::write(
-            &program,
-            script.replace("PROJECT", project.to_str().unwrap()),
-        )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // Windows takes both slashes, and this one needs no care inside JSON.
+        let there = project.to_str().unwrap().replace('\\', "/");
+        let program = install(&root.join("claude"), &script.replace("PROJECT", &there));
 
         let (sender, inputs) = mpsc::channel();
         let report: Report = Arc::new(move |input| {

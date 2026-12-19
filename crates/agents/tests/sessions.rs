@@ -2,7 +2,6 @@
 //! the agents.
 
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
@@ -30,7 +29,7 @@ impl Office {
     fn new() -> Self {
         let dir = TempDir::new().unwrap();
         for name in ["claude", "codex", "agy"] {
-            symlink(env!("CARGO_BIN_EXE_fake-agent"), dir.path().join(name)).unwrap();
+            install(&program(dir.path(), name));
         }
         let (runner, events) = open(dir.path());
         Self {
@@ -52,7 +51,7 @@ impl Office {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join(name)
+        dunce::canonicalize(self.dir.path()).unwrap().join(name)
     }
 
     /// A repository with one commit that holds `a.txt`.
@@ -62,6 +61,8 @@ impl Office {
         git(&path, &["init", "--quiet", "--initial-branch=main"]);
         git(&path, &["config", "user.name", "Test"]);
         git(&path, &["config", "user.email", "test@example.com"]);
+        // Git for Windows is mostly set up to change how lines end.
+        git(&path, &["config", "core.autocrlf", "false"]);
         fs::write(path.join("a.txt"), "old\n").unwrap();
         git(&path, &["add", "."]);
         git(&path, &["commit", "--quiet", "-m", "first"]);
@@ -157,6 +158,21 @@ impl Office {
     }
 }
 
+/// Where the fake agent stands that plays `name`.
+fn program(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[cfg(unix)]
+fn install(program: &Path) {
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-agent"), program).unwrap();
+}
+
+#[cfg(windows)]
+fn install(program: &Path) {
+    fs::copy(env!("CARGO_BIN_EXE_fake-agent"), program).unwrap();
+}
+
 fn open(dir: &Path) -> (Runner, Receiver<(JobId, AgentEvent)>) {
     let (tell, events) = mpsc::channel();
     let tell = Mutex::new(tell);
@@ -166,9 +182,9 @@ fn open(dir: &Path) -> (Runner, Receiver<(JobId, AgentEvent)>) {
     });
     let config = Config {
         data_dir: dir.join("data"),
-        claude: dir.join("claude"),
-        codex: dir.join("codex"),
-        agy: dir.join("agy"),
+        claude: program(dir, "claude"),
+        codex: program(dir, "codex"),
+        agy: program(dir, "agy"),
     };
     (Runner::new(config, report), events)
 }
@@ -184,6 +200,16 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
+#[cfg(windows)]
+fn alive(pid: &str) -> bool {
+    let listed = Command::new("tasklist")
+        .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[cfg(unix)]
 fn alive(pid: &str) -> bool {
     let status = Command::new("kill")
         .args(["-0", pid])
@@ -561,7 +587,7 @@ fn commands_left_unchecked_by_auto_mode_stop_the_turn_and_not_the_session() {
 fn a_tool_that_is_not_installed_is_said_plainly() {
     let office = Office::new();
     let project = office.repository();
-    fs::remove_file(office.path("codex")).unwrap();
+    fs::remove_file(program(&office.path(""), "codex")).unwrap();
     let mut job = office.start(1, Agent::Codex, &project, "say x");
     let seen = office.finish(&mut job);
     assert!(matches!(&seen[..], [AgentEvent::Failed(halt)] if halt.why.contains("찾지 못했어요")));
@@ -710,6 +736,25 @@ fn nothing_keeps_the_caller_waiting() {
 }
 
 #[test]
+fn changes_reach_the_job_where_git_changes_how_lines_end() {
+    let office = Office::new();
+    let project = office.repository();
+    // How Git for Windows is usually set up.
+    git(&project, &["config", "core.autocrlf", "true"]);
+    fs::write(project.join("b.txt"), "one\r\ntwo\r\n").unwrap();
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "--quiet", "-m", "second"]);
+    fs::write(project.join("b.txt"), "one\r\nthree\r\n").unwrap();
+
+    let mut job = office.start(1, Agent::Codex, &project, "say x");
+    office.finish(&mut job);
+    let there = job.workdir.clone().unwrap();
+    assert_eq!(fs::read(there.join("b.txt")).unwrap(), b"one\r\nthree\r\n");
+    let changed = git(&there, &["diff", "--name-only"]);
+    assert_eq!(changed.trim(), "b.txt");
+}
+
+#[test]
 fn a_job_starts_with_what_is_not_committed_yet_unless_it_is_left_behind() {
     for carry in [true, false] {
         let office = Office::new();
@@ -819,7 +864,7 @@ fn a_job_never_takes_over_from_a_folder_that_is_gone() {
 fn only_a_tool_whose_program_is_there_counts_as_installed() {
     let office = Office::new();
     assert_eq!(office.runner().installed(), ALL);
-    fs::remove_file(office.path("codex")).unwrap();
+    fs::remove_file(program(&office.path(""), "codex")).unwrap();
     let left = [Agent::ClaudeCode, Agent::Antigravity];
     assert_eq!(office.runner().installed(), left);
 }

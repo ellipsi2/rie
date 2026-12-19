@@ -15,8 +15,8 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The tools, the account and the devices of this Mac.
-    pub fn of_this_mac() -> Self {
+    /// The tools, the account and the devices of this computer.
+    pub fn of_this_computer() -> Self {
         let agents = rie_agents::Config::find();
         Self {
             brain: rie_brain::Config {

@@ -374,7 +374,9 @@ fn key(id: &Value) -> String {
 fn detail(tool: &str, input: &Value) -> String {
     let has = |names: &[&str]| names.iter().all(|name| input[name].is_string());
     let (shown, used): (String, &[&str]) = match tool {
-        "Bash" if has(&["command"]) => (text(&input["command"]).into(), &["command"]),
+        "Bash" | "PowerShell" if has(&["command"]) => {
+            (text(&input["command"]).into(), &["command"])
+        }
         "Edit" if has(&["file_path", "old_string", "new_string"]) => {
             let lines = show::diff(text(&input["old_string"]), text(&input["new_string"]));
             let shown = show::change(text(&input["file_path"]), &lines);
@@ -424,7 +426,7 @@ fn step(call: &Value) -> Option<Work> {
     let (tool, input) = (text(&call["name"]), &call["input"]);
     let (deed, what) = match tool {
         "" | "AskUserQuestion" => return None,
-        "Bash" => (Deed::Run, "command"),
+        "Bash" | "PowerShell" => (Deed::Run, "command"),
         "Read" => (Deed::Read, "file_path"),
         "Grep" | "Glob" => (Deed::Search, "pattern"),
         "Edit" | "Write" => (Deed::Edit, "file_path"),

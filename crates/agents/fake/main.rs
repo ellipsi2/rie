@@ -153,7 +153,7 @@ impl Fake {
             }
             "run" => {
                 self.voice.run(rest, false);
-                Command::new("sh").args(["-c", rest]).status().unwrap();
+                shell(rest);
                 self.voice.run(rest, true);
             }
             "unchecked" => self.voice.leave_unchecked(),
@@ -171,7 +171,7 @@ impl Fake {
                     }
                 };
                 if allowed {
-                    Command::new("sh").args(["-c", rest]).status().unwrap();
+                    shell(rest);
                 }
                 self.voice.say(if allowed { "allowed" } else { "refused" });
             }
@@ -184,7 +184,7 @@ impl Fake {
                 self.voice.say(memory.trim_end());
             }
             "helper" => {
-                let helper = Command::new("sleep")
+                let helper = Command::new(unix_tool("usr/bin/sleep"))
                     .arg("600")
                     .stdout(Stdio::null())
                     .spawn();
@@ -206,4 +206,28 @@ impl Fake {
         }
         true
     }
+}
+
+/// Runs a command without the input of the fake. The shell on Windows asks what its input is
+/// when it starts, and gets no answer while the fake waits for a line on it.
+fn shell(command: &str) {
+    let mut shell = Command::new(unix_tool("bin/sh"));
+    shell.args(["-c", command]).stdin(Stdio::null());
+    shell.status().unwrap();
+}
+
+/// On Windows, where Git keeps the tool. Only Git itself has to be on `PATH` there.
+#[cfg(windows)]
+fn unix_tool(place: &str) -> PathBuf {
+    let output = Command::new("git").arg("--exec-path").output().unwrap();
+    let inside = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+    let mut found = inside
+        .ancestors()
+        .map(|dir| dir.join(format!("{place}.exe")));
+    found.find(|path| path.is_file()).unwrap()
+}
+
+#[cfg(not(windows))]
+fn unix_tool(place: &str) -> &std::ffi::OsStr {
+    Path::new(place).file_name().unwrap()
 }

@@ -36,11 +36,12 @@ pub fn rows(ui: &Ui) -> usize {
     messages(ui).len() + now
 }
 
-pub fn view(ui: &Ui, still: bool, t: &'static Theme) -> El {
+/// `taken` is how much of the right end of the top bar the window's own buttons take.
+pub fn view(ui: &Ui, still: bool, taken: f32, t: &'static Theme) -> El {
     let key = match ui.state.room {
         Room::Rie => LOG.to_owned(),
         Room::Job(id) => format!("log-{}", id.0),
-        Room::Settings => return settings::view(ui, t),
+        Room::Settings => return settings::view(ui, taken, t),
     };
     let lines = col()
         .key("rows")
@@ -79,7 +80,7 @@ pub fn view(ui: &Ui, still: bool, t: &'static Theme) -> El {
                 .child(lines),
         );
 
-    let room = frame(&key, header(job(ui), t), t).child(log);
+    let room = frame(&key, header(job(ui), taken, t), t).child(log);
     if job(ui).is_none() {
         room.child(composer::view(ui, t))
     } else {
@@ -100,11 +101,12 @@ pub fn frame(key: &str, bar: El, t: &Theme) -> El {
         .child(el().w_full().h(1.0).fill(t.line))
 }
 
-pub fn bar(title: &str) -> El {
+pub fn bar(title: &str, taken: f32) -> El {
     row()
         .w_full()
         .h(BAND - 1.0)
-        .px(20.0)
+        .pl(20.0)
+        .pr(20.0 + taken)
         .gap(8.0)
         .items_center()
         .window_drag()
@@ -115,8 +117,8 @@ pub fn bar(title: &str) -> El {
         )
 }
 
-fn header(job: Option<&Job>, t: &Theme) -> El {
-    let bar = bar(job.map_or("rie", |job| &job.title));
+fn header(job: Option<&Job>, taken: f32, t: &Theme) -> El {
+    let bar = bar(job.map_or("rie", |job| &job.title), taken);
     let Some(job) = job else { return bar };
     bar.child(
         text(job.project_name())

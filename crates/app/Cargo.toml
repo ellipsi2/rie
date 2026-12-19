@@ -3,6 +3,17 @@ name = "rie-app"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+default-run = "rie-app"
+
+[[bin]]
+name = "rie-app"
+path = "src/main.rs"
+
+# Runs the shell script of the tests on Windows; nothing else uses it.
+[[bin]]
+name = "fake-tool"
+path = "../brain/fake/main.rs"
+test = false
 
 [dependencies]
 rie-core.workspace = true
@@ -14,4 +25,5 @@ rune.workspace = true
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
+dunce = "1.0.5"
 tempfile = "3.27"

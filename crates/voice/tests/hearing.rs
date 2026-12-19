@@ -299,6 +299,7 @@ fn the_picked_way_of_hearing_is_asked_of_the_device_and_the_service() {
     let world = World::new(Manner::default());
     world.hold_with(&fake::tuned(&[
         (Knob::MicRate, "24000"),
+        (Knob::Denoise, "off"),
         (Knob::MicInput, "2"),
         (Knob::Names, "off"),
         (Knob::Language, "any"),
@@ -314,4 +315,40 @@ fn the_picked_way_of_hearing_is_asked_of_the_device_and_the_service() {
     for left_out in ["keyterms", "language_code", "secondary_languages"] {
         assert!(!query.contains_key(left_out), "{left_out}");
     }
+}
+
+#[test]
+fn noise_is_taken_out_before_the_sound_is_sent() {
+    let world = World::new(Manner::default());
+    world.hold_with(&fake::tuned(&[(Knob::MicRate, "16000")]));
+    assert_eq!(world.mic.asks.lock().unwrap()[0].rate, 48_000);
+    // Deep, like a fan.
+    let (mut random, mut level) = (1_u32, 0);
+    let noise: Vec<i16> = std::iter::repeat_with(|| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        level = level * 49 / 50 + i32::from((random >> 16) as i16) / 64;
+        level as i16
+    })
+    .take(3 * 48_000)
+    .collect();
+    for part in noise.chunks(441) {
+        world.mic.hears(part);
+    }
+    world.voice().finish_listening();
+    assert_eq!(
+        world.until_heard(),
+        failed("말을 알아듣지 못했어요. 다시 말해 주세요."),
+        "there was sound, so the microphone works"
+    );
+
+    let seen = world.seen.lock().unwrap();
+    assert_eq!(query(&seen)["audio_format"], ["pcm_16000"]);
+    assert_eq!(seen.samples.len(), 3 * 16_000);
+    let loud = |samples: &[i16]| {
+        let sum: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
+        (sum / samples.len() as f64).sqrt()
+    };
+    // It takes the denoiser a moment to learn what the noise is.
+    let (before, after) = (loud(&noise), loud(&seen.samples[16_000..]));
+    assert!(after < before / 10.0, "{before} {after}");
 }

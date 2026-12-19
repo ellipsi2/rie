@@ -600,6 +600,24 @@ fn opening_the_settings_under_a_held_button_ends_the_recording() {
 }
 
 #[test]
+fn the_settings_open_with_their_keys_even_while_writing() {
+    let mut w = Window::empty();
+    w.click("draft");
+    w.write("쓰는 중");
+    w.rt.key(KeyEvent {
+        key: Key::Text(",".into()),
+        mods: Mods {
+            cmd: true,
+            ctrl: cfg!(not(target_os = "macos")),
+            logo: cfg!(target_os = "macos"),
+            ..Mods::default()
+        },
+    });
+    w.settle();
+    assert_eq!(w.state().room, Room::Settings);
+}
+
+#[test]
 fn every_setting_shows_what_holds_and_changes_with_a_click() {
     let mut w = Window::scene("settings");
     w.rt.set_viewport((1040.0, 4000.0), 1.0);

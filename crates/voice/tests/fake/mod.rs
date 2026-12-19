@@ -330,9 +330,9 @@ impl World {
     }
 }
 
-/// The tests count in seconds of 16,000 samples.
+/// The tests count in seconds of 16,000 samples, and look for the very samples they recorded.
 pub fn listening() -> Tuning {
-    tuned(&[(Knob::MicRate, "16000")])
+    tuned(&[(Knob::MicRate, "16000"), (Knob::Denoise, "off")])
 }
 
 pub fn tuned(values: &[(Knob, &str)]) -> Tuning {
@@ -483,7 +483,12 @@ async fn transcribe(service: Service, mut line: WebSocket) {
     service.seen.lock().unwrap().lines += 1;
     if let Some(kind) = manner.refuse {
         let secret = format!("the key {KEY} is wrong");
-        return tell(&mut line, json!({"message_type": kind, "error": secret})).await;
+        tell(&mut line, json!({"message_type": kind, "error": secret})).await;
+        // Hangs up the way a server does, after the other side has. Windows throws away what
+        // was not read yet when a line breaks off while sound is still being sent.
+        let _ = line.send(Message::Close(None)).await;
+        while let Some(Ok(_)) = line.recv().await {}
+        return;
     }
     tell(
         &mut line,

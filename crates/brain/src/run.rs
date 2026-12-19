@@ -14,6 +14,9 @@ use crate::{Config, Trouble};
 /// Far more than an answer needs, even when the output tells every file that was read.
 const MOST: u64 = 64 << 20;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// What a run is for.
 pub(crate) struct Task {
     pub(crate) rules: String,
@@ -38,6 +41,9 @@ pub(crate) async fn claude(
         "Read,Glob,Grep"
     };
     let mut command = Command::new(program);
+    // Windows would open a console for it.
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
     for folder in &task.reads {
         command.arg("--add-dir").arg(folder);
     }
@@ -128,12 +134,20 @@ impl Outcome {
     }
 }
 
-/// An app started from the Finder does not get the PATH of the user's shell.
+/// An app started from the Finder does not get the PATH of the user's shell. On Windows only
+/// the `.exe` will do: no line break gets through the `.cmd` npm makes.
 fn find(config: &Config) -> Option<PathBuf> {
     if let Some(program) = &config.program {
         return Some(program.clone());
     }
     let home = &config.home;
+    #[cfg(windows)]
+    let usual = [
+        home.join(".local/bin"),
+        home.join("AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin"),
+        home.join(".bun/bin"),
+    ];
+    #[cfg(not(windows))]
     let usual = [
         home.join(".local/bin"),
         home.join(".claude/local"),
@@ -145,6 +159,6 @@ fn find(config: &Config) -> Option<PathBuf> {
     usual
         .into_iter()
         .chain(std::env::split_paths(&path))
-        .map(|folder| folder.join("claude"))
+        .map(|folder| folder.join(format!("claude{}", std::env::consts::EXE_SUFFIX)))
         .find(|program| program.is_file())
 }
